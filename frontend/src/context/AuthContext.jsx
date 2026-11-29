@@ -1,10 +1,14 @@
-// src/context/AuthContext.jsx — VERSION DOUBLE LOGIN e-PHARMA — CORRIGÉ FINAL
+// src/context/AuthContext.jsx — VERSION DOUBLE LOGIN e-PHARMA — CORRIGÉ FINAL v2
 import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 
 const AuthContext = createContext();
 export const useAuth = () => useContext(AuthContext);
+
+// ✅ Clés de session (anti-boucle /auth/me sur remount)
+const SESSION_VERIFIED_KEY = 'epharma_verified';
+const SESSION_PORTAL_KEY = 'epharma_portal_ok';
 
 export const AuthProvider = ({ children }) => {
   const location = useLocation();
@@ -22,10 +26,22 @@ export const AuthProvider = ({ children }) => {
   const slug = isGlobalPath ? null : firstSegment;
 
   const [user, setUser] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('user') || 'null'); } catch { return null; }
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
   });
   const [tenant, setTenant] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('tenant') || localStorage.getItem('pharmacie') || 'null'); } catch { return null; }
+    try {
+      return JSON.parse(
+        localStorage.getItem('tenant') ||
+          localStorage.getItem('pharmacie') ||
+          'null'
+      );
+    } catch {
+      return null;
+    }
   });
   const [loading, setLoading] = useState(true);
   const [tenantLoading, setTenantLoading] = useState(false);
@@ -37,46 +53,88 @@ export const AuthProvider = ({ children }) => {
   // ============================================================
   // LOGOUT — sans boucle
   // ============================================================
-  const logout = useCallback((redirect = true) => {
-    ['token', 'access_token', 'tenant', 'pharmacie', 'tenant_id', 'tenant_slug', 'pharmacy_slug', 'selected_pharmacy', 'user', 'refreshToken'].forEach(
-      (k) => localStorage.removeItem(k)
-    );
-    sessionStorage.removeItem('epharma_portal_ok');
-    setToken(null);
-    setUser(null);
-    setTenant(null);
-    hasVerifiedRef.current = false;
-    // Retour au Portail (Login 1), pas vers /login
-    // ✅ On ne navigate pas si on est déjà sur / ou /login, sinon boucle
-    if (redirect && window.location.pathname !== '/' && window.location.pathname !== '/login') {
-      navigate('/', { replace: true });
-    }
-  }, [navigate]);
+  const logout = useCallback(
+    (redirect = true) => {
+      [
+        'token',
+        'access_token',
+        'tenant',
+        'pharmacie',
+        'tenant_id',
+        'tenant_slug',
+        'pharmacy_slug',
+        'selected_pharmacy',
+        'selected_pharmacy_slug',
+        'user',
+        'refreshToken',
+      ].forEach((k) => localStorage.removeItem(k));
+
+      sessionStorage.removeItem(SESSION_PORTAL_KEY);
+      sessionStorage.removeItem(SESSION_VERIFIED_KEY); // ✅ réinitialise le guard session
+
+      setToken(null);
+      setUser(null);
+      setTenant(null);
+      hasVerifiedRef.current = false;
+      verifyingRef.current = false;
+
+      // Retour au Portail (Login 1), pas vers /login
+      // ✅ On ne navigate pas si on est déjà sur / ou /login, sinon boucle
+      if (
+        redirect &&
+        window.location.pathname !== '/' &&
+        window.location.pathname !== '/login'
+      ) {
+        navigate('/', { replace: true });
+      }
+    },
+    [navigate]
+  );
 
   // ============================================================
-  // 1) Vérifier le token au démarrage — UNE SEULE FOIS
+  // 1) Vérifier le token au démarrage — UNE SEULE FOIS PAR SESSION
   // ============================================================
   const verifyToken = useCallback(async () => {
-    // ✅ Anti-boucle : si déjà en cours ou déjà vérifié, on ne rappelle pas
+    // ✅ Anti-boucle intra-mount
     if (verifyingRef.current || hasVerifiedRef.current) return;
-    verifyingRef.current = true;
 
-    const storedToken = localStorage.getItem('token') || localStorage.getItem('access_token');
+    const storedToken =
+      localStorage.getItem('token') || localStorage.getItem('access_token');
+
+    // ✅ 1) Pas de token → rien à vérifier, on s'arrête NET (aucun appel /auth/me)
+    //    C'est le cas NORMAL sur Portail / Login.
     if (!storedToken) {
       setLoading(false);
-      verifyingRef.current = false;
       return;
     }
+
+    // ✅ 2) Déjà vérifié dans cette session → on saute l'appel
+    //    (protège aussi contre les remounts du provider)
+    if (sessionStorage.getItem(SESSION_VERIFIED_KEY) === 'ok') {
+      hasVerifiedRef.current = true;
+      setLoading(false);
+      return;
+    }
+
+    verifyingRef.current = true;
 
     try {
       const { data } = await api.get('/auth/me');
       // Le backend peut renvoyer { success, user } ou { user } ou { data }
       const payload = data?.data || data;
       const fetchedUser = payload?.user || payload;
+
       if (fetchedUser?.id || fetchedUser?.email) {
         setUser(fetchedUser);
         localStorage.setItem('user', JSON.stringify(fetchedUser));
-        const t = fetchedUser?.tenant || fetchedUser?.pharmacie || payload?.tenant;
+
+        const t =
+          fetchedUser?.tenant ||
+          fetchedUser?.pharmacie ||
+          fetchedUser?.pharmacy ||
+          payload?.tenant ||
+          null;
+
         if (t) {
           setTenant(t);
           localStorage.setItem('tenant', JSON.stringify(t));
@@ -88,26 +146,36 @@ export const AuthProvider = ({ children }) => {
           }
         } else if (fetchedUser?.tenant_id) {
           localStorage.setItem('tenant_id', fetchedUser.tenant_id);
+          if (fetchedUser?.tenant_slug) {
+            localStorage.setItem('tenant_slug', fetchedUser.tenant_slug);
+            localStorage.setItem('pharmacy_slug', fetchedUser.tenant_slug);
+          }
         }
+
         hasVerifiedRef.current = true;
+        sessionStorage.setItem(SESSION_VERIFIED_KEY, 'ok'); // ✅
       } else {
-        // Token invalide mais on ne logout pas en boucle au premier chargement
-        // On nettoie juste en silence
+        // Réponse inattendue : on nettoie en silence, pas de logout en boucle
         localStorage.removeItem('token');
+        localStorage.removeItem('access_token');
         setToken(null);
         setUser(null);
       }
     } catch (err) {
       // ✅ FIX : on ne fait PAS logout() ici, sinon boucle navigate -> verify -> logout
-      // On nettoie juste le token expiré
       if (err?.response?.status === 401) {
         localStorage.removeItem('token');
+        localStorage.removeItem('access_token');
         localStorage.removeItem('user');
         setToken(null);
         setUser(null);
+        sessionStorage.removeItem(SESSION_VERIFIED_KEY);
       } else {
-        // Erreur réseau : on garde l'utilisateur en cache, on ne déconnecte pas
-        console.warn('[auth/me] erreur réseau, on garde la session en cache', err?.message);
+        // Erreur réseau : on garde la session en cache, on ne déconnecte pas
+        console.warn(
+          '[auth/me] erreur réseau, on garde la session en cache',
+          err?.message
+        );
       }
     } finally {
       setLoading(false);
@@ -118,7 +186,7 @@ export const AuthProvider = ({ children }) => {
   useEffect(() => {
     verifyToken();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // ✅ Une seule fois au démarrage, pas à chaque changement de token
+  }, []); // ✅ Une seule fois au démarrage
 
   // ============================================================
   // 2) Charger le tenant courant depuis le slug de l'URL
@@ -148,14 +216,19 @@ export const AuthProvider = ({ children }) => {
       })
       .catch((err) => {
         if (cancelled) return;
-        // Si le tenant n'existe pas, on ne casse pas l'app, on garde celui en cache
-        console.warn('[tenant by slug] échec :', err?.response?.status, err?.message);
+        console.warn(
+          '[tenant by slug] échec :',
+          err?.response?.status,
+          err?.message
+        );
       })
       .finally(() => {
         if (!cancelled) setTenantLoading(false);
       });
-    return () => { cancelled = true; };
-  }, [slug]); // ✅ Plus de dépendance à token, sinon ça recharge en boucle après login
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
 
   // ============================================================
   // 3) Rafraîchir le tenant si l'onglet reprend le focus — avec debounce
@@ -174,7 +247,9 @@ export const AuthProvider = ({ children }) => {
             localStorage.setItem('tenant', JSON.stringify(t));
             localStorage.setItem('pharmacie', JSON.stringify(t));
           }
-        } catch { /* silencieux */ }
+        } catch {
+          /* silencieux */
+        }
       }, 1000);
     };
     window.addEventListener('focus', handleFocus);
@@ -194,7 +269,12 @@ export const AuthProvider = ({ children }) => {
     }
     try {
       // ✅ On envoie le slug choisi par logo si on est sur le Portail
-      const chosenSlug = localStorage.getItem('pharmacy_slug') || localStorage.getItem('tenant_slug') || slug || null;
+      const chosenSlug =
+        localStorage.getItem('pharmacy_slug') ||
+        localStorage.getItem('tenant_slug') ||
+        slug ||
+        null;
+
       const payload = { email, password };
       if (chosenSlug) payload.tenant_slug = chosenSlug;
 
@@ -212,7 +292,13 @@ export const AuthProvider = ({ children }) => {
         refreshToken,
       } = data;
 
-      const currentPharma = pharmacie || tenantFromApi || newUser?.tenant;
+      const currentPharma =
+        pharmacie ||
+        tenantFromApi ||
+        newUser?.pharmacie ||
+        newUser?.pharmacy ||
+        newUser?.tenant ||
+        null;
 
       // --- Persistance localStorage
       localStorage.setItem('token', newToken);
@@ -222,8 +308,12 @@ export const AuthProvider = ({ children }) => {
       if (currentPharma) {
         localStorage.setItem('tenant', JSON.stringify(currentPharma));
         localStorage.setItem('pharmacie', JSON.stringify(currentPharma)); // compat HomePharma
-        localStorage.setItem('selected_pharmacy', JSON.stringify(currentPharma));
-        if (currentPharma.id) localStorage.setItem('tenant_id', currentPharma.id);
+        localStorage.setItem(
+          'selected_pharmacy',
+          JSON.stringify(currentPharma)
+        );
+        if (currentPharma.id)
+          localStorage.setItem('tenant_id', currentPharma.id);
         if (currentPharma.slug) {
           localStorage.setItem('tenant_slug', currentPharma.slug);
           localStorage.setItem('pharmacy_slug', currentPharma.slug);
@@ -231,23 +321,30 @@ export const AuthProvider = ({ children }) => {
       } else if (newUser?.tenant_id) {
         localStorage.setItem('tenant_id', newUser.tenant_id);
       }
-      if (newUser?.tenant_slug) {
-        localStorage.setItem('tenant_slug', newUser.tenant_slug);
-        localStorage.setItem('pharmacy_slug', newUser.tenant_slug);
+
+      // Fallbacks user.tenant_slug / user.slug
+      const userSlugRaw =
+        newUser?.tenant_slug ||
+        newUser?.slug ||
+        newUser?.tenant?.slug ||
+        null;
+      if (userSlugRaw) {
+        localStorage.setItem('tenant_slug', userSlugRaw);
+        localStorage.setItem('pharmacy_slug', userSlugRaw);
       }
 
       // --- State React
       setToken(newToken);
       setUser(newUser);
       if (currentPharma) setTenant(currentPharma);
-      hasVerifiedRef.current = true; // ✅ On a déjà vérifié via le login, pas besoin de rappeler /auth/me
+
+      hasVerifiedRef.current = true; // ✅ déjà vérifié via le login
+      sessionStorage.setItem(SESSION_VERIFIED_KEY, 'ok'); // ✅
 
       // --- Slug déduit (ordre de priorité)
       const userSlug =
         currentPharma?.slug ||
-        newUser?.tenant_slug ||
-        newUser?.slug ||
-        newUser?.tenant?.slug ||
+        userSlugRaw ||
         chosenSlug ||
         null;
 

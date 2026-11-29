@@ -1,4 +1,4 @@
-// src/pages/LoginEPharmaPortal.jsx — VERSION CORRIGÉE
+// src/pages/LoginEPharmaPortal.jsx — VERSION CORRIGÉE FINALE
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -27,15 +27,35 @@ const LoginEPharmaPortal = () => {
       return;
     }
 
+    // ✅ Super admin → espace super-admin
     const isSuperAdmin =
       result.user?.is_super_admin === true ||
       result.user?.role === 'super_admin';
 
     if (isSuperAdmin) {
       navigate('/super-admin', { replace: true });
-    } else {
-      navigate(result.slug ? `/${result.slug}` : '/', { replace: true });
+      return;
     }
+
+    // ✅ Destination : dashboard du tenant (slug requis)
+    const dest = result.slug
+      ? `/${result.slug}/dashboard`
+      : result.pharmacie?.slug
+      ? `/${result.pharmacie.slug}/dashboard`
+      : null;
+
+    if (!dest) {
+      // Connexion OK mais aucun tenant associé → on ne renvoie PAS sur '/'
+      // (sinon l'utilisateur retombe sur le portail sans comprendre)
+      setError(
+        "Connexion réussie mais aucune pharmacie n'est associée à ce compte. " +
+          "Veuillez contacter l'administrateur."
+      );
+      console.error('❌ Aucun slug tenant retourné par /auth/login', result);
+      return;
+    }
+
+    navigate(dest, { replace: true });
   };
 
   return (
