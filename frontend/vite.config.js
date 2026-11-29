@@ -1,10 +1,15 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import geo from 'vite-plugin-geo'; // 👈 1. Import du plugin SEO
 
 export default defineConfig({
   plugins: [
     react(),
+    geo({
+      // 👈 2. Configuration du plugin SEO avec votre URL exacte
+      domain: 'https://www.globalmind-e-pharma-rdc.mkinnotech.eu',
+    }),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'logo.jpeg', 'globalmindlogo.png', 'cachet.png', 'loging.mp4'],
