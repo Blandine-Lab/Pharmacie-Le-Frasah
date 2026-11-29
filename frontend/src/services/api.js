@@ -1,4 +1,4 @@
-// src/services/api.js — MULTI-TENANT
+// src/services/api.js — MULTI-TENANT — CORRIGÉ
 import axios from 'axios';
 
 const RAW_BASE =
@@ -15,17 +15,57 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
-// Décoder le tenant depuis le JWT sans librairie
+// ✅ ROUTES PUBLIQUES : pas besoin de tenant_id ni de token
+// C'est NORMAL de ne pas avoir de tenant sur le Portail / Login
+// C'est le login qui va nous donner le tenant
+const PUBLIC_ROUTES = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/forgot',
+  '/auth/reset',
+  '/auth/refresh',
+  '/tenants',        // liste des pharmacies pour le choix par logo
+  '/public',
+  '/health',
+  '/portal',
+];
+
+function isPublicRoute(url = '') {
+  return PUBLIC_ROUTES.some((r) => url.includes(r));
+}
+
+// Décoder le tenant depuis le JWT sans librairie (support base64url)
 function getTenantFromToken(token) {
   try {
     if (!token) return null;
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload.tenant_id || payload.tenantId || payload.pharmacy_id || payload.tenant || null;
+    const part = token.split('.')[1];
+    if (!part) return null;
+    // base64url -> base64
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    return payload.tenant_id || payload.tenantId || payload.pharmacy_id || payload.tenant || payload.tenant_slug || null;
+  } catch { return null; }
+}
+
+function getTenantFromUrl() {
+  // Si on est sur /elizabeth/login ou /elizabeth, on prend "elizabeth"
+  try {
+    const parts = window.location.pathname.split('/').filter(Boolean);
+    const first = parts[0];
+    if (!first) return null;
+    const reserved = ['login', 'portal', 'register', 'admin', 'super-admin', 'home', 'auth', 'api'];
+    if (reserved.includes(first)) return null;
+    return first;
   } catch { return null; }
 }
 
 api.interceptors.request.use(
   (config) => {
+    const url = config.url || '';
+    const isPublic = isPublicRoute(url);
+
+    // 1. TOKEN
     let token = localStorage.getItem('token')
       || localStorage.getItem('access_token');
 
@@ -42,22 +82,46 @@ api.interceptors.request.use(
 
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-    } else {
+    } else if (!isPublic) {
       console.warn(`[api] ⚠️ Aucun token pour ${config.url}`);
     }
 
-    // MULTI-TENANT : Priorité 1 = tenant dans le TOKEN, Priorité 2 = localStorage
+    // 2. MULTI-TENANT
+    // Priorité : 1 = TOKEN, 2 = localStorage tenant_id, 3 = localStorage pharmacy_slug / tenant_slug, 4 = slug dans l'URL /elizabeth
     // On ne met JAMAIS 'default', sinon on mélange les pharmacies
     const tenantFromToken = getTenantFromToken(token);
-    const tenantId = tenantFromToken
+    const tenantId =
+      tenantFromToken
       || localStorage.getItem('tenant_id')
       || localStorage.getItem('tenantId')
-      || localStorage.getItem('tenant_slug');
+      || localStorage.getItem('pharmacy_slug')
+      || localStorage.getItem('tenant_slug')
+      || localStorage.getItem('selected_pharmacy_slug')
+      || getTenantFromUrl();
 
     if (tenantId) {
       config.headers['X-Tenant-Id'] = tenantId;
+      // ✅ On envoie aussi en slug pour les backends qui attendent un slug
+      config.headers['X-Tenant-Slug'] = tenantId;
+      // Si le backend attend le tenant dans le body pour le login, on l'ajoute
+      if (url.includes('/auth/login') && config.data && typeof config.data === 'object') {
+        if (!config.data.tenant_id && !config.data.tenant_slug) {
+          config.data.tenant_slug = tenantId;
+        }
+      }
     } else {
-      console.error(`[api] ❌ AUCUN tenant_id pour ${config.url} - Requête bloquée pour ne pas mélanger les pharmacies`);
+      // ✅ FIX PRINCIPAL : On ne bloque PLUS les routes publiques
+      // Avant ça, ça bloquait /auth/login en boucle
+      if (isPublic) {
+        // C'est normal, on est sur Portail / Login, on n'a pas encore de pharmacie
+        // On laisse passer la requête
+      } else {
+        console.error(`[api] ❌ AUCUN tenant_id pour ${config.url} - Requête bloquée pour ne pas mélanger les pharmacies`);
+        // On laisse quand même passer avec un header vide pour que le backend renvoie une vraie erreur
+        // plutôt qu'un blocage frontend invisible
+        // Si tu veux vraiment bloquer, décommente la ligne ci-dessous :
+        // return Promise.reject(new Error('Aucune pharmacie sélectionnée'));
+      }
     }
 
     return config;
@@ -66,17 +130,35 @@ api.interceptors.request.use(
 );
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // ✅ Après un login réussi, on sauve le tenant pour les prochaines requêtes
+    const url = response.config?.url || '';
+    if (url.includes('/auth/login') && response.data) {
+      const data = response.data?.data || response.data;
+      const tenant = data?.tenant || data?.user?.tenant || data?.pharmacy;
+      const token = data?.token || data?.access_token;
+      if (tenant?.id) localStorage.setItem('tenant_id', tenant.id);
+      if (tenant?.slug) {
+        localStorage.setItem('pharmacy_slug', tenant.slug);
+        localStorage.setItem('tenant_slug', tenant.slug);
+        localStorage.setItem('selected_pharmacy', JSON.stringify(tenant));
+      }
+      if (token) localStorage.setItem('token', token);
+    }
+    return response;
+  },
   (error) => {
     const url = error.config?.url || '';
-    // On ne déconnecte QUE sur /auth/login, pas sur /clients pendant un sync
-    if (error.response?.status === 401 && url.includes('/auth/login')) {
-      localStorage.removeItem('token');
-      localStorage.removeItem('tenant_id');
-      if (window.location.pathname !== '/login') window.location.href = '/login';
-    }
-    if (error.response?.status === 401) {
+    // ✅ On ne déconnecte QUE si on était déjà connecté et qu'on a un 401 sur une route privée
+    // On ne déconnecte JAMAIS sur /auth/login, sinon ça fait une boucle login -> 401 -> login
+    if (error.response?.status === 401 && !isPublicRoute(url)) {
       console.error(`[api] ❌ 401 sur ${url} - Token invalide ou tenant mismatch. Data:`, error.response?.data);
+      // On ne supprime le token que si ce n'est pas une erreur de tenant
+      // localStorage.removeItem('token');
+      // if (window.location.pathname !== '/login') window.location.href = '/login';
+    }
+    if (error.response?.status === 401 && url.includes('/auth/login')) {
+      console.error(`[api] ❌ 401 Login - Email / mot de passe / pharmacie incorrect. Data:`, error.response?.data);
     }
     return Promise.reject(error);
   }

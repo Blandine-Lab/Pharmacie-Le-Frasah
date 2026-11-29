@@ -1,5 +1,5 @@
-// frontend/src/components/InstallPWA.jsx — VERSION PAR PHARMACIE + CHOIX PAR LOGO
-import { useEffect, useState } from 'react';
+// frontend/src/components/InstallPWA.jsx — VERSION PAR PHARMACIE + CHOIX PAR LOGO — CORRIGÉ
+import { useEffect, useState, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../utils/supabaseClient';
 
@@ -12,51 +12,74 @@ export default function InstallPWA() {
 
   const [pharmacies, setPharmacies] = useState([]);
   const [selected, setSelected] = useState(() => {
-    const saved = localStorage.getItem('selected_pharmacy');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem('selected_pharmacy');
+      return saved ? JSON.parse(saved) : null;
+    } catch { return null; }
   });
+
+  const prevManifestUrl = useRef(null);
 
   // Si l'utilisateur est déjà connecté à une pharmacie, elle devient la sélectionnée
   useEffect(() => {
     if (tenant?.id && !selected) {
-      setSelected({ id: tenant.id, nom: tenant.nom, slug: tenant.slug, logo_url: tenant.logo_url });
+      const t = { id: tenant.id, nom: tenant.nom, slug: tenant.slug, logo_url: tenant.logo_url };
+      setSelected(t);
     }
-  }, [tenant]);
+  }, [tenant]); // eslint-disable-line
 
   // Si pas encore de pharmacie choisie, on charge TOUTES les pharmacies du système
   useEffect(() => {
     if (selected || tenant?.id) return;
     const loadPharmacies = async () => {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('tenants')
         .select('id, nom, slug, logo_url')
         .order('nom');
-      if (data) setPharmacies(data);
+      if (!error && data) setPharmacies(data);
     };
     loadPharmacies();
   }, [selected, tenant]);
 
-  // La pharmacie active = sélection manuelle OU pharmacie connectée OU défaut
+  // La pharmacie active = sélection manuelle OU pharmacie connectée
   const activePharmacy = selected || tenant;
   const pharmacyName = activePharmacy?.nom || 'e-Pharma';
-  const pharmacyLogo = activePharmacy?.logo_url || '/logo.jpeg';
+  const pharmacyLogoRaw = activePharmacy?.logo_url || '/logo.jpeg';
 
-  // 1. MANIFEST DYNAMIQUE = icône de SA pharmacie
+  // Helper : transforme n'importe quel logo en URL ABSOLUE
+  const toAbsoluteUrl = (url) => {
+    if (!url) return `${window.location.origin}/logo.jpeg`;
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:')) return url;
+    if (url.startsWith('/')) return `${window.location.origin}${url}`;
+    return `${window.location.origin}/${url}`;
+  };
+
+  // 1. MANIFEST DYNAMIQUE = icône de SA pharmacie — CORRIGÉ
   useEffect(() => {
-    if (!activePharmacy) return; // On ne crée pas de manifest tant qu'on n'a pas choisi
+    if (!activePharmacy) return;
+
+    const origin = window.location.origin;
+    const absLogo = toAbsoluteUrl(pharmacyLogoRaw);
+    const absStartUrl = activePharmacy?.slug
+      ? `${origin}/${activePharmacy.slug}`
+      : `${origin}/`;
+
     const manifest = {
       name: pharmacyName,
       short_name: pharmacyName,
       description: `Application ${pharmacyName} - e-Pharma RDC`,
-      start_url: activePharmacy?.slug ? `/${activePharmacy.slug}` : (window.location.pathname || '/'),
+      id: absStartUrl,
+      start_url: absStartUrl,
+      scope: `${origin}/`,
       display: 'standalone',
+      orientation: 'portrait',
       background_color: '#065f46',
       theme_color: '#065f46',
       icons: [
-        { src: pharmacyLogo, sizes: '192x192', type: 'image/png', purpose: 'any' },
-        { src: pharmacyLogo, sizes: '512x512', type: 'image/png', purpose: 'any' },
-        { src: pharmacyLogo, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
-        { src: pharmacyLogo, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        { src: absLogo, sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: absLogo, sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: absLogo, sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+        { src: absLogo, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
       ]
     };
 
@@ -77,10 +100,17 @@ export default function InstallPWA() {
       appleIcon.rel = 'apple-touch-icon';
       document.head.appendChild(appleIcon);
     }
-    appleIcon.href = pharmacyLogo;
+    appleIcon.href = absLogo;
 
-    return () => URL.revokeObjectURL(manifestURL);
-  }, [pharmacyName, pharmacyLogo, activePharmacy]);
+    // ✅ On ne revoke QUE l'ancien manifest, jamais le nouveau
+    // C'était ça qui causait "URL is invalid"
+    if (prevManifestUrl.current) {
+      URL.revokeObjectURL(prevManifestUrl.current);
+    }
+    prevManifestUrl.current = manifestURL;
+
+    // Pas de cleanup qui revoke le manifest actuel
+  }, [pharmacyName, pharmacyLogoRaw, activePharmacy]); // eslint-disable-line
 
   // 2. Déjà installé ?
   useEffect(() => {
@@ -106,19 +136,35 @@ export default function InstallPWA() {
         setShowBanner(true);
       }
     };
-    window.addEventListener('beforeinstallprompt', handler);
-    window.addEventListener('appinstalled', () => {
+    const installedHandler = () => {
       setIsInstalled(true);
       setShowBanner(false);
-    });
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    window.addEventListener('appinstalled', installedHandler);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('appinstalled', installedHandler);
+    };
   }, []);
+
+  // 4. Si on est sur /elizabeth mais qu'aucune pharmacie n'est choisie, on montre le bandeau pour choisir
+  useEffect(() => {
+    if (!activePharmacy && !showBanner) {
+      const slug = window.location.pathname.split('/').filter(Boolean)[0];
+      // Si on est sur la page d'accueil / portail, on montre le choix des logos après 1.5s
+      if (!slug || slug === 'portal' || slug === 'login') {
+        const t = setTimeout(() => setShowBanner(true), 1500);
+        return () => clearTimeout(t);
+      }
+    }
+  }, [activePharmacy]); // eslint-disable-line
 
   const choosePharmacy = (pharma) => {
     setSelected(pharma);
     localStorage.setItem('selected_pharmacy', JSON.stringify(pharma));
     localStorage.setItem('pharmacy_slug', pharma.slug);
-    // On nettoie le dismissed pour que le bandeau Installer réapparaisse avec le bon logo
+    localStorage.setItem('tenant_id', pharma.id);
     localStorage.removeItem('pwa-dismissed');
   };
 
@@ -126,6 +172,7 @@ export default function InstallPWA() {
     setSelected(null);
     localStorage.removeItem('selected_pharmacy');
     localStorage.removeItem('pharmacy_slug');
+    localStorage.removeItem('tenant_id');
     setShowBanner(true);
   };
 
@@ -157,28 +204,31 @@ export default function InstallPWA() {
     }}>
       {/* ÉTAPE 1 : PAS ENCORE DE PHARMACIE -> ON PROPOSE TOUS LES LOGOS */}
       {!activePharmacy ? (
-        <div>
+        <div style={{ position: 'relative' }}>
           <div style={{ fontWeight: '800', fontSize: '14px', textAlign: 'center', marginBottom: '8px' }}>
             Choisis ta pharmacie pour installer son application
           </div>
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+            {pharmacies.length === 0 && (
+              <div style={{ fontSize: '12px', color: '#666' }}>Chargement des pharmacies...</div>
+            )}
             {pharmacies.map((p) => (
               <button
                 key={p.id}
                 onClick={() => choosePharmacy(p)}
                 style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px', background: '#f9fafb', border: '2px solid #e5e7eb', borderRadius: '12px', padding: '10px', cursor: 'pointer', minWidth: '88px' }}
               >
-                <img src={p.logo_url} alt={p.nom} style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover' }} />
+                <img src={toAbsoluteUrl(p.logo_url)} alt={p.nom} style={{ width: '48px', height: '48px', borderRadius: '50%', objectFit: 'cover' }} onError={(e) => { e.currentTarget.src = '/logo.jpeg'; }} />
                 <span style={{ fontSize: '11px', fontWeight: '700', textAlign: 'center', lineHeight: '1.2' }}>{p.nom}</span>
               </button>
             ))}
           </div>
-          <button onClick={handleClose} style={{ position: 'absolute', top: '8px', right: '10px', background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#999' }}>✕</button>
+          <button onClick={handleClose} style={{ position: 'absolute', top: '-4px', right: '0px', background: 'none', border: 'none', fontSize: '18px', cursor: 'pointer', color: '#999' }}>✕</button>
         </div>
       ) : (
         /* ÉTAPE 2 : PHARMACIE CHOISIE -> BOUTON INSTALLER AVEC SON LOGO */
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <img src={pharmacyLogo} alt={pharmacyName} style={{ width: '52px', height: '52px', borderRadius: '12px', objectFit: 'cover', flexShrink: 0 }} />
+          <img src={toAbsoluteUrl(pharmacyLogoRaw)} alt={pharmacyName} style={{ width: '52px', height: '52px', borderRadius: '12px', objectFit: 'cover', flexShrink: 0 }} onError={(e) => { e.currentTarget.src = '/logo.jpeg'; }} />
           <div style={{ flex: 1 }}>
             <div style={{ fontWeight: '800', fontSize: '14px', color: '#111' }}>Installer {pharmacyName}</div>
             {isIOS ? (
