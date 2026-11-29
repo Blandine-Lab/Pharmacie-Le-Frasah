@@ -75,7 +75,6 @@ const Clients = () => {
       alert("Veuillez dessiner une signature avant de valider.");
       return;
     }
-    // Utilisation de getCanvas() au lieu de getTrimmedCanvas() pour éviter le bug
     const dataUrl = sigCanvas.current.getCanvas().toDataURL('image/png');
     localStorage.setItem('pharmacy_signature', dataUrl);
     setSignature(dataUrl);
@@ -93,6 +92,20 @@ const Clients = () => {
       localStorage.removeItem('pharmacy_signature');
       setSignature(null);
     }
+  };
+
+  // ===== HELPER MULTI-TENANT - NOUVEAU =====
+  const getTenantId = () => {
+    const fromStorage = localStorage.getItem('tenant_id');
+    if (fromStorage) return fromStorage;
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        const payload = JSON.parse(atob(token.split('.')[1]));
+        return payload.tenant_id || payload.tenantId || null;
+      }
+    } catch {}
+    return null;
   };
 
   // ===== FORMULAIRE PATIENT =====
@@ -129,6 +142,13 @@ const Clients = () => {
       return;
     }
 
+    // ✅ FIX MULTI-TENANT : on bloque si pas de pharmacie
+    const tenant_id = getTenantId();
+    if (!tenant_id) {
+      setError('❌ Impossible de créer le patient : aucune pharmacie connectée (tenant_id manquant). Reconnecte-toi.');
+      return;
+    }
+
     try {
       const payload = {
         name: formData.name,
@@ -138,10 +158,11 @@ const Clients = () => {
         mutuelle: formData.mutuelle || null,
         credit_balance: parseFloat(formData.credit_balance) || 0,
         client_type: formData.client_type,
+        tenant_id: tenant_id, // ✅ LE FIX : le patient naît avec sa pharmacie
       };
 
       if (editingClient) {
-        const { error } = await supabase.from('clients').update(payload).eq('id', editingClient.id);
+        const { error } = await supabase.from('clients').update(payload).eq('id', editingClient.id).eq('tenant_id', tenant_id);
         if (error) throw error;
       } else {
         const { error } = await supabase.from('clients').insert([payload]);
@@ -159,7 +180,8 @@ const Clients = () => {
   const deleteClient = async (id) => {
     if (!window.confirm('Supprimer ce patient et tout son historique définitivement ?')) return;
     try {
-      const { error } = await supabase.from('clients').delete().eq('id', id);
+      const tenant_id = getTenantId();
+      const { error } = await supabase.from('clients').delete().eq('id', id).eq('tenant_id', tenant_id);
       if (error) throw error;
       await syncAll();
       await fetchClients();
@@ -186,10 +208,12 @@ const Clients = () => {
     }
 
     try {
+      const tenant_id = getTenantId();
       const { error: payError } = await supabase.from('client_payments').insert([{
         client_id: payingClient.id,
         amount: amount,
-        note: payNote || 'Remboursement crédit'
+        note: payNote || 'Remboursement crédit',
+        tenant_id: tenant_id, // ✅ FIX : paiement aussi rattaché à la pharmacie
       }]);
       if (payError) throw payError;
 
@@ -200,7 +224,8 @@ const Clients = () => {
           amount_paid: newPaid,
           payment_date: new Date().toISOString()
         })
-        .eq('id', payingClient.id);
+        .eq('id', payingClient.id)
+        .eq('tenant_id', tenant_id);
       if (clientError) throw clientError;
       
       setShowPayModal(false);
@@ -532,7 +557,6 @@ const Clients = () => {
               <p style={{ color: '#6b7280', fontSize: '0.9rem', marginBottom: '1rem' }}>Dessinez avec la souris ou le doigt.</p>
               
               <div style={{ border: '2px dashed #ccc', borderRadius: '0.5rem', background: '#fafafa', marginBottom: '1rem' }}>
-                {/* Utilisation du composant corrigé */}
                 <SignatureCanvas 
                   ref={sigCanvas} 
                   penColor="#000" 

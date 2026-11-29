@@ -2,7 +2,6 @@ import { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-// Couleurs pharmacie
 const PRIMARY = '#065f46';
 const ACCENT = '#10b981';
 
@@ -19,24 +18,35 @@ const Login = () => {
     e.preventDefault();
     setError('');
     setLoading(true);
-    const result = await login(email, password);
+
+    const result = await login(email.trim(), password);
+
+    setLoading(false);
     if (result.success) {
-      navigate('/api/dashboard');
+      // ===== CORRIGÉ POUR DOUBLE LOGIN + MULTI-TENANT =====
+      // 1. Si super_admin -> /super-admin
+      if (result.user?.role === 'super_admin' || result.user?.is_super_admin) {
+        navigate('/super-admin');
+        return;
+      }
+      // 2. Sinon -> /:slug/dashboard avec le slug qui vient de AuthContext
+      // Ex: frasah -> /frasah/dashboard, elizabeth -> /elizabeth/dashboard
+      const slug = result.slug || result.user?.tenant_slug || result.user?.tenant?.slug || localStorage.getItem('tenant_slug') || 'frasah';
+      navigate(`/${slug}/dashboard`);
     } else {
       setError(result.error || 'Identifiants incorrects');
     }
-    setLoading(false);
   };
 
   return (
     <div style={{
       position: 'relative',
-      width: '100%', // ✅ Modification : 100% au lieu de 100vw
+      width: '100%',
       minHeight: '100vh',
       display: 'flex',
       flexDirection: 'column',
       background: '#0a1a12',
-      overflowX: 'hidden', // ✅ Empêche le défilement horizontal
+      overflowX: 'hidden',
       boxSizing: 'border-box',
     }}>
       {/* ===== VIDÉO DE FOND ===== */}
@@ -61,7 +71,6 @@ const Login = () => {
         <source src="/loging.ogg" type="video/ogg" />
       </video>
 
-      {/* Overlay sombre */}
       <div style={{
         position: 'absolute',
         top: 0, left: 0, width: '100%', height: '100%',
@@ -69,7 +78,6 @@ const Login = () => {
         zIndex: 1,
       }} />
 
-      {/* ===== CONTENU CENTRAL (Titre + Formulaire) ===== */}
       <div style={{
         position: 'relative',
         zIndex: 2,
@@ -78,12 +86,10 @@ const Login = () => {
         flexDirection: 'column',
         justifyContent: 'center',
         alignItems: 'center',
-        padding: '2rem 1.5rem', // ✅ Ajout de padding sur les côtés
+        padding: '2rem 1.5rem',
         width: '100%',
         boxSizing: 'border-box',
       }}>
-        
-        {/* TITRE GÉANT MODERNE */}
         <div style={{
           textAlign: 'center',
           marginBottom: '2.5rem',
@@ -119,24 +125,26 @@ const Login = () => {
           }}>
             Votre santé, notre priorité
           </p>
+          <p style={{ color: '#10b981', fontSize: '0.9rem', marginTop: '0.5rem', fontWeight: '600' }}>
+            Étape 2 / 2 : Connexion à votre pharmacie
+          </p>
         </div>
 
-        {/* FORMULAIRE DE CONNEXION */}
         <form onSubmit={handleSubmit} style={{
           background: 'rgba(255,255,255,0.98)',
           padding: '2.5rem 2rem',
           borderRadius: '1.5rem',
           boxShadow: '0 20px 40px rgba(0,0,0,0.4)',
-          width: '100%',           // ✅ Prend la place dispo...
-          maxWidth: '400px',       // ✅ ...mais limitée à 400px
+          width: '100%',
+          maxWidth: '400px',
           animation: 'fadeInUp 0.8s ease-out',
           borderTop: `5px solid ${ACCENT}`,
-          boxSizing: 'border-box', // ✅ Assure que le padding est inclus dans la largeur
+          boxSizing: 'border-box',
         }}>
           <div style={{ textAlign: 'center', marginBottom: '2rem' }}>
-            <div style={{ 
-              width: '80px', height: '80px', margin: '0 auto 1rem auto', 
-              borderRadius: '50%', background: '#f0fdf4', display: 'flex', 
+            <div style={{
+              width: '80px', height: '80px', margin: '0 auto 1rem auto',
+              borderRadius: '50%', background: '#f0fdf4', display: 'flex',
               justifyContent: 'center', alignItems: 'center',
               boxShadow: '0 4px 10px rgba(16, 185, 129, 0.2)'
             }}>
@@ -168,16 +176,17 @@ const Login = () => {
           <div style={{ marginBottom: '1.2rem' }}>
             <label style={{ display: 'block', fontWeight: '700', marginBottom: '0.4rem', color: '#374151', fontSize: '0.85rem' }}>Email</label>
             <input
-              type="email"
+              type="text"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              placeholder="admin@pharmacie.fr"
+              placeholder="admin@frasah"
+              autoComplete="username"
               style={{
                 width: '100%', padding: '0.75rem 1rem', borderRadius: '0.75rem',
                 border: '2px solid #e5e7eb', color: '#1f2937', fontSize: '0.95rem',
                 outline: 'none', background: '#f9fafb', transition: 'all 0.2s',
-                boxSizing: 'border-box', // ✅ Ajouté pour que le padding ne fasse pas déborder l'input
+                boxSizing: 'border-box',
               }}
               onFocus={(e) => { e.target.style.borderColor = ACCENT; e.target.style.background = '#fff'; }}
               onBlur={(e) => { e.target.style.borderColor = '#e5e7eb'; e.target.style.background = '#f9fafb'; }}
@@ -192,11 +201,12 @@ const Login = () => {
               onChange={(e) => setPassword(e.target.value)}
               required
               placeholder="••••••••"
+              autoComplete="current-password"
               style={{
                 width: '100%', padding: '0.75rem 1rem', borderRadius: '0.75rem',
                 border: '2px solid #e5e7eb', color: '#1f2937', fontSize: '0.95rem',
                 outline: 'none', background: '#f9fafb', transition: 'all 0.2s',
-                boxSizing: 'border-box', // ✅ Ajouté pour que le padding ne fasse pas déborder l'input
+                boxSizing: 'border-box',
               }}
               onFocus={(e) => { e.target.style.borderColor = ACCENT; e.target.style.background = '#fff'; }}
               onBlur={(e) => { e.target.style.borderColor = '#e5e7eb'; e.target.style.background = '#f9fafb'; }}
@@ -223,10 +233,16 @@ const Login = () => {
           <div style={{ marginTop: '1.5rem', textAlign: 'center', fontSize: '0.8rem', color: '#9ca3af', fontWeight: '500' }}>
             Contactez l'administrateur pour vos identifiants.
           </div>
+
+          <div style={{ marginTop: '1rem', textAlign: 'center' }}>
+            <button type="button" onClick={() => navigate('/')} style={{ background: 'none', border: 'none', color: PRIMARY, fontSize: '0.85rem', fontWeight: '600', cursor: 'pointer', textDecoration: 'underline' }}>
+              ← Retour au Portail e-Pharma
+            </button>
+          </div>
         </form>
       </div>
 
-      {/* ===== FOOTER GLOBALMIND ===== */}
+      {/* ===== FOOTER ===== */}
       <div style={{
         position: 'relative',
         zIndex: 2,
@@ -244,12 +260,11 @@ const Login = () => {
         boxSizing: 'border-box',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem', flexWrap: 'wrap', justifyContent: 'center' }}>
-          {/* Logo GlobalMind */}
-          <img 
-            src="/globalmindlogo.png" 
-            alt="GlobalMind InnoTech" 
+          <img
+            src="/globalmindlogo.png"
+            alt="GlobalMind InnoTech"
             style={{ height: '30px', objectFit: 'contain' }}
-            onError={(e) => { 
+            onError={(e) => {
               if (e.target.src.includes('.png')) {
                 e.target.src = '/globalmindlogo.jpg';
               } else {
@@ -261,14 +276,14 @@ const Login = () => {
             Développé par GlobalMind InnoTech
           </span>
         </div>
-        
-        <div style={{ 
-          display: 'flex', 
-          gap: '1rem', 
-          flexWrap: 'wrap', 
+
+        <div style={{
+          display: 'flex',
+          gap: '1rem',
+          flexWrap: 'wrap',
           justifyContent: 'center',
-          color: '#9ca3af', 
-          fontSize: '0.75rem' 
+          color: '#9ca3af',
+          fontSize: '0.75rem'
         }}>
           <span>📧 globalmindinnotech@gmail.com</span>
           <span>📞 +243 819 661 838</span>
@@ -277,7 +292,6 @@ const Login = () => {
         </div>
       </div>
 
-      {/* ===== STYLES D'ANIMATION ===== */}
       <style>{`
         @keyframes fadeInDown {
           from { opacity: 0; transform: translateY(-30px); }

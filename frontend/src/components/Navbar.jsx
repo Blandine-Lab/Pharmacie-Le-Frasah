@@ -1,64 +1,72 @@
-import { useNavigate, useLocation } from 'react-router-dom';
+// frontend/src/components/Navbar.jsx
+import { useNavigate, useLocation, useParams } from 'react-router-dom';
 import { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 const Navbar = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout } = useAuth();
+  const { slug } = useParams();
+  const { user, tenant, tenantSlug, logout } = useAuth();
 
-  // Couleurs pharmacie (vert)
+  const currentSlug = slug || tenantSlug || tenant?.slug || user?.tenant?.slug || user?.tenant_slug || '';
+  const base = currentSlug ? `/${currentSlug}` : '';
+  const pharmacyName = tenant?.nom || 'Pharmacie';
+
+  // 🔑 Cache-buster UNIQUEMENT sur les URLs http(s), PAS sur les data URLs
+  const buildLogoSrc = () => {
+    const raw = tenant?.logo_url;
+    if (!raw) return null;
+    if (raw.startsWith('data:')) return raw;                  // data URL : on ne touche à rien
+    if (/^https?:\/\//i.test(raw)) {
+      const sep = raw.includes('?') ? '&' : '?';
+      const v = tenant.updated_at || tenant.id || Date.now();
+      return `${raw}${sep}v=${v}`;
+    }
+    return raw;                                                // chemin relatif, on laisse tel quel
+  };
+  const logoSrc = buildLogoSrc();
+
+  // État : image cassée ou non
+  const [imgFailed, setImgFailed] = useState(false);
+  // Reset l'état d'erreur si le tenant change (nouveau logo → nouvelle tentative)
+  useEffect(() => { setImgFailed(false); }, [tenant?.id, tenant?.logo_url]);
+
   const PRIMARY = '#065f46';
   const PRIMARY_RGB = '6, 95, 70';
   const ACCENT = '#10b981';
 
-  // Compteur pour l'accès admin (5 clics sur "Accueil")
   const [clickCount, setClickCount] = useState(0);
   const timerRef = useRef(null);
-  
-  // État pour le menu mobile
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Définition des onglets
   const tabs = [
-    { name: 'Tableau de bord', path: '/api/dashboard' },
-    { name: 'Stocks',          path: '/stocks' },
-    { name: 'Ventes',          path: '/sorties' },
-    { name: 'Clients',         path: '/clients' },
-    { name: 'Rapports',        path: '/rapports' },
+    { name: 'Tableau de bord', path: `${base}/dashboard` },
+    { name: 'Stocks',          path: `${base}/stocks` },
+    { name: 'Ventes',          path: `${base}/sorties` },
+    { name: 'Clients',         path: `${base}/clients` },
+    { name: 'Rapports',        path: `${base}/rapports` },
   ];
 
-  // Gestion du clic sur "Accueil" (5 clics pour admin)
   const handleHomeClick = () => {
     const newCount = clickCount + 1;
     setClickCount(newCount);
-
     if (timerRef.current) clearTimeout(timerRef.current);
-    const timer = setTimeout(() => {
-      setClickCount(0);
-    }, 3000);
+    const timer = setTimeout(() => setClickCount(0), 3000);
     timerRef.current = timer;
-
     if (newCount >= 5) {
       clearTimeout(timer);
       setClickCount(0);
-      navigate('/admin');
+      navigate(`${base}/admin`);
     } else {
-      navigate('/');
+      navigate(`${base}`);
     }
   };
 
-  const isHome = location.pathname === '/';
+  const isHome = location.pathname === base || location.pathname === `${base}/` || location.pathname === '/';
+  const handleLogout = () => { logout(); navigate('/login'); };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
-  };
-
-  // Fermer le menu mobile à chaque changement de page
-  useEffect(() => {
-    setMobileMenuOpen(false);
-  }, [location.pathname]);
+  useEffect(() => { setMobileMenuOpen(false); }, [location.pathname]);
 
   return (
     <nav
@@ -73,7 +81,6 @@ const Navbar = () => {
         borderBottom: `2px solid ${ACCENT}`,
       }}
     >
-      {/* ===== BARRE PRINCIPALE ===== */}
       <div
         style={{
           display: 'flex',
@@ -84,19 +91,47 @@ const Navbar = () => {
           minHeight: '64px',
         }}
       >
-        {/* GAUCHE : Logo + Nom + Boutons Retour/Accueil */}
+        {/* ─── GAUCHE : LOGO + NOM ─── */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-          <img
-            src="/logo.jpeg"
-            alt="Pharmacie Le Frasah"
-            style={{ height: '36px', width: 'auto', objectFit: 'contain', borderRadius: '0.2rem' }}
-            onError={(e) => { e.target.src = '/default.jpg'; }}
-          />
+          {/* Conteneur à taille FIXE pour éviter le tremblement */}
+          <div
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '0.2rem',
+              flexShrink: 0,
+              overflow: 'hidden',
+              background: 'rgba(6, 95, 70, 0.06)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            {logoSrc && !imgFailed ? (
+              <img
+                src={logoSrc}
+                alt={pharmacyName}
+                width={36}
+                height={36}
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                onError={() => setImgFailed(true)}
+              />
+            ) : (
+              /* Fallback inline SVG : pas de dépendance à un fichier externe */
+              <svg width="36" height="36" viewBox="0 0 64 64" fill="none" aria-label={pharmacyName}>
+                <rect width="64" height="64" rx="12" fill="#065f46" />
+                <path d="M32 14v36M14 32h36" stroke="#10b981" strokeWidth="8" strokeLinecap="round" />
+              </svg>
+            )}
+          </div>
+
           <span style={{ fontWeight: 'bold', fontSize: 'clamp(0.9rem, 2vw, 1.1rem)', color: PRIMARY, whiteSpace: 'nowrap' }}>
-            Pharmacie Le Frasah
+            {pharmacyName}
+            <span style={{ fontWeight: 'normal', fontSize: '0.75rem', color: '#6b7280', marginLeft: 6 }}>
+              @{currentSlug}
+            </span>
           </span>
 
-          {/* Boutons Retour / Accueil (cachés sur très petits écrans si besoin, mais ici on les garde) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem', marginLeft: '0.5rem' }}>
             {!isHome && (
               <button
@@ -120,7 +155,7 @@ const Navbar = () => {
           </div>
         </div>
 
-        {/* CENTRE : Onglets (cachés sur mobile) */}
+        {/* ─── CENTRE : onglets ─── */}
         <div className="desktop-tabs" style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', flex: 1, justifyContent: 'center' }}>
           {tabs.map((tab) => {
             const isActive = location.pathname === tab.path;
@@ -146,10 +181,8 @@ const Navbar = () => {
           })}
         </div>
 
-        {/* DROITE : Déconnexion + Date (Desktop) + Bouton Hamburger (Mobile) */}
+        {/* ─── DROITE ─── */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-          
-          {/* Bouton de déconnexion (caché sur mobile) */}
           <button
             onClick={handleLogout}
             className="desktop-tabs"
@@ -158,12 +191,10 @@ const Navbar = () => {
             🚪 Déconnexion
           </button>
 
-          {/* Date (cachée sur mobile) */}
           <span className="desktop-tabs" style={{ fontSize: '0.8rem', opacity: 0.8, color: PRIMARY, background: `rgba(${PRIMARY_RGB}, 0.06)`, padding: '0.3rem 0.8rem', borderRadius: '2rem', whiteSpace: 'nowrap' }}>
             {new Date().toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })}
           </span>
 
-          {/* Bouton Hamburger (visible uniquement sur mobile) */}
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className="mobile-menu-btn"
@@ -174,18 +205,11 @@ const Navbar = () => {
         </div>
       </div>
 
-      {/* ===== MENU DÉROULANT MOBILE ===== */}
+      {/* ─── Menu mobile (inchangé) ─── */}
       {mobileMenuOpen && (
         <div
           className="mobile-menu"
-          style={{
-            padding: '0.5rem 1rem 1rem 1rem',
-            borderTop: '1px solid #e5e7eb',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.3rem',
-            background: 'white',
-          }}
+          style={{ padding: '0.5rem 1rem 1rem 1rem', borderTop: '1px solid #e5e7eb', display: 'flex', flexDirection: 'column', gap: '0.3rem', background: 'white' }}
         >
           {tabs.map((tab) => {
             const isActive = location.pathname === tab.path;
@@ -193,55 +217,30 @@ const Navbar = () => {
               <button
                 key={tab.path}
                 onClick={() => navigate(tab.path)}
-                style={{
-                  padding: '0.75rem 1rem',
-                  borderRadius: '0.5rem',
-                  background: isActive ? `rgba(${PRIMARY_RGB}, 0.12)` : 'transparent',
-                  color: isActive ? PRIMARY : '#374151',
-                  fontWeight: isActive ? 'bold' : '500',
-                  border: 'none',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  fontSize: '0.95rem',
-                }}
+                style={{ padding: '0.75rem 1rem', borderRadius: '0.5rem', background: isActive ? `rgba(${PRIMARY_RGB}, 0.12)` : 'transparent', color: isActive ? PRIMARY : '#374151', fontWeight: isActive ? 'bold' : '500', border: 'none', cursor: 'pointer', textAlign: 'left', fontSize: '0.95rem' }}
               >
                 {isActive ? '● ' : '○ '} {tab.name}
               </button>
             );
           })}
-          
           <hr style={{ border: 'none', borderTop: '1px solid #e5e7eb', margin: '0.5rem 0' }} />
-          
-          {/* Date et Déconnexion dans le menu mobile */}
           <div style={{ fontSize: '0.8rem', color: '#6b7280', textAlign: 'center', marginBottom: '0.5rem' }}>
             {new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
           </div>
-
           <button
             onClick={handleLogout}
-            style={{
-              padding: '0.75rem 1rem',
-              borderRadius: '0.5rem',
-              background: 'rgba(239, 68, 68, 0.1)',
-              color: '#dc2626',
-              fontWeight: 'bold',
-              border: 'none',
-              cursor: 'pointer',
-              textAlign: 'center',
-              fontSize: '0.95rem',
-            }}
+            style={{ padding: '0.75rem 1rem', borderRadius: '0.5rem', background: 'rgba(239, 68, 68, 0.1)', color: '#dc2626', fontWeight: 'bold', border: 'none', cursor: 'pointer', textAlign: 'center', fontSize: '0.95rem' }}
           >
             🚪 Déconnexion
           </button>
         </div>
       )}
 
-      {/* ===== STYLES RESPONSIVE ===== */}
       <style>{`
         @media (max-width: 768px) {
           .desktop-tabs { display: none !important; }
           .mobile-menu-btn { display: flex !important; }
-          .hide-on-mobile { display: none; } /* Cache le texte "Retour" et "Accueil" */
+          .hide-on-mobile { display: none; }
         }
         @media (min-width: 769px) {
           .mobile-menu { display: none !important; }

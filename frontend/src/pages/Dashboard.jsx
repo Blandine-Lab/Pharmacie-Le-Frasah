@@ -1,6 +1,8 @@
+// src/pages/Dashboard.jsx - COMPLET
 import { useEffect, useState } from 'react';
 import db from '../db';
 import { syncAll } from '../services/syncService';
+import { useAuth } from '../context/AuthContext';
 
 // Couleurs pharmacie
 const PRIMARY = '#065f46';
@@ -9,9 +11,12 @@ const WARN = '#f59e0b';
 const DANGER = '#dc2626';
 
 const Dashboard = () => {
+  const { tenant } = useAuth(); 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  const pharmacyName = tenant?.nom || tenant?.name || 'Pharmacie';
 
   const loadData = async () => {
     try {
@@ -34,7 +39,6 @@ const Dashboard = () => {
       const caJour = todaySales.reduce((sum, s) => sum + (s.total_amount || 0), 0);
       const nbVentesJour = todaySales.length;
 
-      // Répartition par moyen de paiement
       const paymentStats = {};
       todaySales.forEach(s => {
         const key = s.payment_method || 'cash';
@@ -47,7 +51,6 @@ const Dashboard = () => {
         return d >= startOfDay && d < endOfDay;
       });
 
-      // Top médicaments vendus aujourd'hui (sorties)
       const productSalesMap = {};
       todayMovements.forEach(m => {
         if (m.movement_type === 'retail_sale' || m.movement_type === 'cooperant_take') {
@@ -90,7 +93,6 @@ const Dashboard = () => {
 
       // ===== 5. Alertes péremption =====
       const now = new Date();
-      const in30Days = new Date(now.getTime() + 30 * 24 * 3600 * 1000);
       const peremptionAlerts = products
         .filter(p => p.date_peremption)
         .map(p => {
@@ -135,25 +137,24 @@ const Dashboard = () => {
   const refreshData = async () => {
     if (navigator.onLine) {
       try {
-        await syncAll();
+        await syncAll(); // 🔑 Télécharge les données depuis Supabase
       } catch (e) {
         console.warn('Erreur sync:', e);
       }
     }
-    await loadData();
+    await loadData(); // 🔑 Puis recharge le tableau de bord
   };
 
   useEffect(() => {
-    loadData();
+    refreshData(); // 🔑 CORRIGÉ : On force la synchronisation au démarrage
     const interval = setInterval(refreshData, 30000);
     return () => clearInterval(interval);
   }, []);
 
-  // ===== Rendus =====
   if (loading) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '80vh' }}>
-        <div style={{ fontSize: '1.5rem', color: ACCENT }}>Chargement du tableau de bord...</div>
+        <div style={{ fontSize: '1.5rem', color: ACCENT }}>Synchronisation des données...</div>
       </div>
     );
   }
@@ -202,9 +203,8 @@ const Dashboard = () => {
 
   return (
     <div style={{ padding: '2rem', background: '#f4f6f9', minHeight: '100vh' }}>
-      {/* En-tête */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <h1 style={{ color: PRIMARY, fontSize: '2rem' }}>📊 Tableau de bord — Pharmacie Le Frasah</h1>
+        <h1 style={{ color: PRIMARY, fontSize: '2rem' }}>📊 Tableau de bord — {pharmacyName}</h1>
         <span style={{ color: PRIMARY, fontSize: '0.9rem', background: '#e5e7eb', padding: '0.3rem 0.8rem', borderRadius: '0.5rem' }}>
           Mise à jour : {new Date().toLocaleTimeString('fr-FR')}
         </span>
@@ -213,7 +213,6 @@ const Dashboard = () => {
         Synthèse du jour : {new Date(date).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
       </p>
 
-      {/* ===== KPI CARDS ===== */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: '1rem', marginBottom: '2.5rem' }}>
         <div style={{ background: 'white', padding: '1rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', borderLeft: `4px solid ${ACCENT}` }}>
           <p style={{ color: '#374151', fontSize: '0.8rem', margin: 0 }}>💰 CA du jour</p>
@@ -247,7 +246,6 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* ===== Valeur du stock ===== */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1rem', marginBottom: '2rem' }}>
         <div style={{ background: 'white', padding: '1rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
           <p style={{ color: '#374151', fontSize: '0.8rem', margin: 0 }}>💵 Valeur du stock (achat)</p>
@@ -263,7 +261,6 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* ===== Top médicaments + Paiements ===== */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '1.5rem', marginBottom: '2rem' }}>
         <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
           <h3 style={{ marginTop: 0, marginBottom: '1rem', color: '#1f2937' }}>🏆 Top 5 médicaments vendus</h3>
@@ -312,11 +309,8 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* ===== Alertes stock bas ===== */}
       <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', marginBottom: '2rem' }}>
-        <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1f2937' }}>
-          ⚠️ Alertes de stock bas
-        </h3>
+        <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1f2937' }}>⚠️ Alertes de stock bas</h3>
         {stockAlerts.length === 0 ? (
           <p style={{ color: ACCENT }}>✅ Aucun médicament sous le seuil critique.</p>
         ) : (
@@ -343,11 +337,8 @@ const Dashboard = () => {
         )}
       </div>
 
-      {/* ===== Alertes péremption ===== */}
       <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', marginBottom: '2rem' }}>
-        <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1f2937' }}>
-          ⏰ Alertes de péremption (≤ 30 jours)
-        </h3>
+        <h3 style={{ marginTop: 0, display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#1f2937' }}>⏰ Alertes de péremption (≤ 30 jours)</h3>
         {peremptionAlerts.length === 0 ? (
           <p style={{ color: ACCENT }}>✅ Aucun médicament proche de la péremption.</p>
         ) : (
@@ -374,9 +365,7 @@ const Dashboard = () => {
                     <td style={{ padding: '0.75rem', color: '#1f2937' }}>{p.current_stock}</td>
                     <td style={{ padding: '0.75rem', color: '#1f2937' }}>{new Date(p.date_peremption).toLocaleDateString('fr-FR')}</td>
                     <td style={{ padding: '0.75rem' }}>
-                      <span style={{ background: color, color: 'white', padding: '0.2rem 0.6rem', borderRadius: '0.3rem', fontSize: '0.75rem', fontWeight: 'bold' }}>
-                        {badge}
-                      </span>
+                      <span style={{ background: color, color: 'white', padding: '0.2rem 0.6rem', borderRadius: '0.3rem', fontSize: '0.75rem', fontWeight: 'bold' }}>{badge}</span>
                     </td>
                   </tr>
                 );
@@ -386,7 +375,6 @@ const Dashboard = () => {
         )}
       </div>
 
-      {/* ===== Stock détaillé ===== */}
       <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
         <h3 style={{ marginTop: 0, color: '#1f2937' }}>📦 Stock détaillé des médicaments</h3>
         {allProducts.length === 0 ? (
@@ -424,14 +412,10 @@ const Dashboard = () => {
                       <td style={{ padding: '0.5rem', color: '#6b7280' }}>{p.dci || '-'}</td>
                       <td style={{ padding: '0.5rem', color: '#6b7280' }}>{p.dosage || '-'}</td>
                       <td style={{ padding: '0.5rem', color: '#6b7280' }}>{p.forme || '-'}</td>
-                      <td style={{ padding: '0.5rem', textAlign: 'center', color: stockBas ? DANGER : '#1f2937', fontWeight: stockBas ? 'bold' : 'normal' }}>
-                        {p.current_stock || 0}
-                      </td>
+                      <td style={{ padding: '0.5rem', textAlign: 'center', color: stockBas ? DANGER : '#1f2937', fontWeight: stockBas ? 'bold' : 'normal' }}>{p.current_stock || 0}</td>
                       <td style={{ padding: '0.5rem', textAlign: 'center', color: '#1f2937' }}>{p.reorder_level || 0}</td>
                       <td style={{ padding: '0.5rem', textAlign: 'center', color: '#1f2937' }}>{(p.unit_price || 0).toFixed(0)} FC</td>
-                      <td style={{ padding: '0.5rem', textAlign: 'center', color: peremptionColor, fontWeight: peremptionColor !== '#1f2937' ? 'bold' : 'normal' }}>
-                        {peremptionLabel}
-                      </td>
+                      <td style={{ padding: '0.5rem', textAlign: 'center', color: peremptionColor, fontWeight: peremptionColor !== '#1f2937' ? 'bold' : 'normal' }}>{peremptionLabel}</td>
                     </tr>
                   );
                 })}

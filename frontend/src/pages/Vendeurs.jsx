@@ -44,6 +44,20 @@ const Vendeurs = () => {
     fetchData();
   }, []);
 
+  // ===== HELPER MULTI-TENANT =====
+  const getTenantId = () => {
+    const fromStorage = localStorage.getItem('tenant_id');
+    if (fromStorage) return fromStorage;
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        const payload = JSON.parse(atob(token.split('.')[1]));
+        return payload.tenant_id || payload.tenantId || null;
+      }
+    } catch {}
+    return null;
+  };
+
   const fetchData = async () => {
     try {
       setLoading(true);
@@ -71,7 +85,7 @@ const Vendeurs = () => {
     }
   };
 
-  // ===== GESTION VENDEUR =====
+  // ===== GESTION VENDEUR DÉTAILLANT =====
   const openModal = (vendeur = null) => {
     if (vendeur) {
       setEditingVendeur(vendeur);
@@ -92,15 +106,23 @@ const Vendeurs = () => {
     e.preventDefault();
     if (!formData.name) return;
 
+    // ✅ FIX MULTI-TENANT
+    const tenant_id = getTenantId();
+    if (!tenant_id) {
+      setError('❌ Impossible de créer le vendeur : aucune pharmacie connectée (tenant_id manquant). Reconnecte-toi.');
+      return;
+    }
+
     try {
       const payload = {
         name: formData.name,
         email: formData.email || null,
         phone: formData.phone || null,
+        tenant_id: tenant_id, // ✅ LE FIX RLS
       };
 
       if (editingVendeur) {
-        const { error } = await supabase.from('sellers').update(payload).eq('id', editingVendeur.id);
+        const { error } = await supabase.from('sellers').update(payload).eq('id', editingVendeur.id).eq('tenant_id', tenant_id);
         if (error) throw error;
       } else {
         const { error } = await supabase.from('sellers').insert([payload]);
@@ -116,9 +138,10 @@ const Vendeurs = () => {
   };
 
   const deleteVendeur = async (id) => {
-    if (!window.confirm('Supprimer ce vendeur définitivement ?')) return;
+    if (!window.confirm('Supprimer ce vendeur détaillant définitivement ?')) return;
     try {
-      const { error } = await supabase.from('sellers').delete().eq('id', id);
+      const tenant_id = getTenantId();
+      const { error } = await supabase.from('sellers').delete().eq('id', id).eq('tenant_id', tenant_id);
       if (error) throw error;
       await syncAll();
       await fetchData();
@@ -172,7 +195,7 @@ const Vendeurs = () => {
       }
 
       const sortedMovements = vendeurMovements.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      const enrichedMovements = sortedMovements.map(m => ({ ...m, products: productMap[m.product_id] || null }));
+      const enrichedMovements = sortedMovements.map(m => ({ ...m, products: productMap[m.product_id] || null}));
 
       setPerformanceData({
         totalTake,
@@ -196,7 +219,10 @@ const Vendeurs = () => {
     setPriceData({});
 
     try {
-      const { data } = await supabase.from('seller_prices').select('product_id, price').eq('seller_id', vendeur.id);
+      const tenant_id = getTenantId();
+      let q = supabase.from('seller_prices').select('product_id, price').eq('seller_id', vendeur.id);
+      if (tenant_id) q = q.eq('tenant_id', tenant_id);
+      const { data } = await q;
       const pricesMap = {};
       if (data) {
         data.forEach(item => { pricesMap[item.product_id] = item.price.toString(); });
@@ -214,12 +240,14 @@ const Vendeurs = () => {
   const savePrices = async () => {
     setSavingPrices(true);
     try {
+      const tenant_id = getTenantId();
       const updates = Object.entries(priceData)
         .filter(([_, price]) => price !== '')
         .map(([productId, price]) => ({
           seller_id: selectedVendeur.id,
           product_id: productId,
-          price: parseFloat(price) || 0
+          price: parseFloat(price) || 0,
+          tenant_id: tenant_id, // ✅ FIX RLS
         }));
 
       if (updates.length > 0) {
@@ -230,7 +258,7 @@ const Vendeurs = () => {
       alert("✅ Tarifs enregistrés !");
     } catch (err) {
       console.error(err);
-      alert("❌ Erreur lors de l'enregistrement des tarifs.");
+      alert("❌ Erreur lors de l'enregistrement des tarifs : " + err.message);
     } finally {
       setSavingPrices(false);
     }
@@ -243,12 +271,15 @@ const Vendeurs = () => {
     setSearchCompare('');
 
     try {
-      const { data, error } = await supabase.from('seller_prices').select(`
+      const tenant_id = getTenantId();
+      let q = supabase.from('seller_prices').select(`
         price,
         product_id,
         seller_id,
         sellers (name)
       `);
+      if (tenant_id) q = q.eq('tenant_id', tenant_id);
+      const { data, error } = await q;
 
       if (error) throw error;
 
@@ -298,24 +329,24 @@ const Vendeurs = () => {
       <div className="no-print" style={{ padding: '2rem', maxWidth: '1400px', margin: '0 auto' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
-            <h1 style={{ color: PRIMARY, marginBottom: '0.25rem' }}>🤝 Gestion des vendeurs (coopérants)</h1>
-            <p style={{ color: '#6b7280', margin: 0 }}>Gérez les vendeurs et comparez leurs tarifs</p>
+            <h1 style={{ color: PRIMARY, marginBottom: '0.25rem' }}>💊 Gestion des Vendeurs Détaillants</h1>
+            <p style={{ color: '#6b7280', margin: 0 }}>Gérez vos pharmaciens détaillants et comparez leurs tarifs</p>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button onClick={openCompareModal} style={{ background: WARN, color: 'white', padding: '0.6rem 1.5rem', border: 'none', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '1rem', fontWeight: 'bold' }}>
               📊 Comparateur de prix
             </button>
             <button onClick={() => openModal()} style={{ background: ACCENT, color: 'white', padding: '0.6rem 1.5rem', border: 'none', borderRadius: '0.5rem', cursor: 'pointer', fontSize: '1rem', fontWeight: 'bold' }}>
-              ➕ Nouveau vendeur
+              ➕ Nouveau vendeur détaillant
             </button>
           </div>
         </div>
 
         {error && <div style={{ padding: '0.75rem', borderRadius: '0.5rem', marginBottom: '1rem', background: '#fecaca', color: '#991b1b' }}>{error}</div>}
 
-        {/* Tableau des vendeurs */}
+        {/* Tableau des vendeurs détaillants */}
         {vendeurs.length === 0 ? (
-          <p style={{ color: '#6b7280' }}>Aucun vendeur enregistré.</p>
+          <p style={{ color: '#6b7280' }}>Aucun vendeur détaillant enregistré.</p>
         ) : (
           <div style={{ overflowX: 'auto', background: 'white', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', padding: '1rem' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
@@ -354,14 +385,14 @@ const Vendeurs = () => {
           </div>
         )}
 
-        {/* ===== MODAL AJOUT / MODIF VENDEUR ===== */}
+        {/* ===== MODAL AJOUT / MODIF VENDEUR DÉTAILLANT ===== */}
         {showModal && (
           <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
             <div style={{ background: 'white', padding: '2rem', borderRadius: '1rem', maxWidth: '500px', width: '100%' }}>
-              <h2 style={{ marginTop: 0, color: PRIMARY }}>{editingVendeur ? '✏️ Modifier le vendeur' : '➕ Nouveau vendeur'}</h2>
+              <h2 style={{ marginTop: 0, color: PRIMARY }}>{editingVendeur ? '✏️ Modifier le vendeur détaillant' : '➕ Nouveau vendeur détaillant'}</h2>
               <form onSubmit={handleSubmit}>
                 <div style={{ marginBottom: '1rem' }}>
-                  <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Nom / Entreprise *</label>
+                  <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Nom / Pharmacie détaillante *</label>
                   <input type="text" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} required style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
                 </div>
                 <div style={{ marginBottom: '1rem' }}>
@@ -386,7 +417,7 @@ const Vendeurs = () => {
           <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
             <div style={{ background: 'white', padding: '2rem', borderRadius: '1rem', maxWidth: '900px', width: '100%', maxHeight: '80vh', overflow: 'auto' }}>
               <h2 style={{ marginTop: 0, color: BLUE }}>📊 Performances de {selectedVendeur.name}</h2>
-              <p style={{ color: '#6b7280' }}>Aujourd'hui</p>
+              <p style={{ color: '#6b7280' }}>Aujourd'hui - Vendeur détaillant</p>
 
               {performanceData ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '1rem', marginBottom: '1.5rem' }}>
@@ -493,7 +524,7 @@ const Vendeurs = () => {
           <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
             <div style={{ background: 'white', padding: '2rem', borderRadius: '1rem', maxWidth: '900px', width: '100%', maxHeight: '85vh', display: 'flex', flexDirection: 'column' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                <h2 style={{ margin: 0, color: WARN }}>📊 Comparateur de prix</h2>
+                <h2 style={{ margin: 0, color: WARN }}>📊 Comparateur de prix - Vendeurs Détaillants</h2>
                 <button onClick={() => setShowCompareModal(false)} style={{ background: 'transparent', border: 'none', fontSize: '1.5rem', cursor: 'pointer' }}>×</button>
               </div>
               
@@ -551,14 +582,13 @@ const Vendeurs = () => {
           <div style={{ textAlign: 'center', marginBottom: '20px', borderBottom: '2px solid #065f46', paddingBottom: '15px' }}>
             <img src="/logo.jpeg" alt="Logo" style={{ height: '80px', margin: '0 auto 10px', display: 'block', filter: 'grayscale(100%)' }} />
             <h1 style={{ margin: 0, fontSize: '24px', textTransform: 'uppercase', color: '#065f46' }}>Pharmacie Le Frasah</h1>
-            {/* AMÉLIORATION DE L'ADRESSE ICI */}
             <p style={{ margin: '4px 0', fontSize: '14px', color: '#555' }}>RDC - Kinshasa, Avenue de la Santé N°123</p>
             <p style={{ margin: '0', fontSize: '14px', color: '#555' }}>Tél: +243 000 000 000 | Email: contact@pharmacielefrasah.cd</p>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '30px' }}>
             <div>
-              <h2 style={{ margin: '0 0 10px 0', fontSize: '20px', textTransform: 'uppercase' }}>Bon de Paiement Fournisseur</h2>
+              <h2 style={{ margin: '0 0 10px 0', fontSize: '20px', textTransform: 'uppercase' }}>Bon de Paiement Fournisseur Détaillant</h2>
               <p style={{ margin: '2px 0', fontSize: '14px' }}><strong>Date :</strong> {new Date().toLocaleString('fr-FR')}</p>
               <p style={{ margin: '2px 0', fontSize: '14px' }}><strong>Agent chargé du paiement :</strong> _______________________</p>
             </div>
@@ -569,14 +599,14 @@ const Vendeurs = () => {
           </div>
 
           <p style={{ fontSize: '14px', marginBottom: '10px' }}>
-            Veuillez procéder au réapprovisionnement des produits suivants en privilégiant le fournisseur le moins cher indiqué ci-dessous :
+            Veuillez procéder au réapprovisionnement des produits suivants en privilégiant le vendeur détaillant le moins cher indiqué ci-dessous :
           </p>
 
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', marginBottom: '30px' }}>
             <thead>
               <tr style={{ background: '#f3f4f6' }}>
                 <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'left' }}>Produit (DCI)</th>
-                <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'left' }}>Fournisseur à payer</th>
+                <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'left' }}>Vendeur Détaillant à payer</th>
                 <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'right' }}>Prix Unitaire</th>
                 <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'center' }}>Qte</th>
                 <th style={{ border: '1px solid #000', padding: '8px', textAlign: 'right' }}>Total</th>

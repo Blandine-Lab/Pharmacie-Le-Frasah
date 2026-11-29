@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import api from '../services/api';
 import db from '../db';
+import { supabase } from '../utils/supabaseClient';
 import { syncAll } from '../services/syncService';
 import ProductScanner from '../components/ProductScanner';
+import { getPharmacyConfig, refreshPharmacyConfig } from '../config/pharmacy';
 
 const PRIMARY = '#065f46';
 const ACCENT = '#10b981';
@@ -21,12 +23,20 @@ const Sorties = () => {
   const [showScanner, setShowScanner] = useState(false);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState({ text: '', type: '' });
-  
+
   // État pour stocker la dernière vente et permettre l'impression
   const [lastSale, setLastSale] = useState(null);
 
+  // ✅ Config pharmacie (nom, slogan, adresse, tél, logo, devise)
+  const [pharmacy, setPharmacy] = useState(getPharmacyConfig);
+
   useEffect(() => {
     fetchData();
+    // ✅ Charge la config pharmacie depuis le backend (scopée tenant)
+    refreshPharmacyConfig();
+    const onChange = () => setPharmacy(getPharmacyConfig());
+    window.addEventListener('pharmacy-config-changed', onChange);
+    return () => window.removeEventListener('pharmacy-config-changed', onChange);
   }, []);
 
   const fetchData = async () => {
@@ -61,6 +71,8 @@ const Sorties = () => {
       }
     }
     await fetchData();
+    // ✅ Rafraîchit aussi la config pharmacie
+    await refreshPharmacyConfig();
   };
 
   const addToCart = (product) => {
@@ -125,30 +137,89 @@ const Sorties = () => {
     }
   };
 
-  const handleProductScanned = async (code) => {
-    let all = products;
-    if (all.length === 0) {
-      all = await db.products.toArray();
-    }
-    const product = all.find(p => p.code === code);
+  // ============================================================
+  // ✅ HANDLER DE SCAN — matching multi-stratégies + fallback
+  // ============================================================
+  const handleProductScanned = async (rawCode) => {
+    const scanned = String(rawCode ?? '').trim();
+    console.log('[Sorties] Code reçu:', JSON.stringify(scanned));
+
+    if (!scanned) return { ok: false, text: 'Code vide' };
+
+    const all = await db.products.toArray();
+    console.log('[Sorties] Produits en base:', all.length);
+    console.log(
+      '[Sorties] Échantillon id/code:',
+      all.slice(0, 3).map(p => ({ id: p.id, code: p.code }))
+    );
+
+    const norm = (v) => String(v ?? '').trim().toUpperCase();
+    const target = norm(scanned);
+    const suffix = target.startsWith('MED-') ? target.slice(4) : target;
+    console.log('[Sorties] Cible:', target, '| Suffixe:', suffix);
+
+    let product =
+      all.find(p => norm(p.code) === target) ||
+      all.find(p => norm(`MED-${String(p.id || '').substring(0, 6)}`) === target) ||
+      all.find(p => String(p.id || '').toLowerCase().startsWith(suffix.toLowerCase())) ||
+      all.find(p => norm(p.id) === target) ||
+      all.find(p => p.barcode && norm(p.barcode) === target);
 
     if (!product) {
-      setMessage({ text: `❌ Aucun médicament trouvé pour le code "${code}"`, type: 'error' });
-      return;
+      console.log('[Sorties] ⚠️ Non trouvé localement, requête Supabase...');
+      try {
+        const { data: cloud, error } = await supabase
+          .from('products')
+          .select('*')
+          .or(`code.eq.${target},code.eq.${scanned}`);
+        console.log('[Sorties] Supabase réponse:', { count: cloud?.length, error });
+        if (cloud && cloud.length > 0) {
+          product = cloud[0];
+          try {
+            await db.products.put(product);
+          } catch (e) {
+            console.warn('[Sorties] put Dexie KO:', e);
+          }
+          console.log('[Sorties] ✅ Trouvé via Supabase:', product.name);
+        }
+      } catch (e) {
+        console.warn('[Sorties] Fallback Supabase KO:', e);
+      }
     }
 
-    if (product.current_stock <= 0) {
-      setMessage({ text: `⚠️ "${product.name}" est en rupture de stock`, type: 'error' });
-      return;
+    if (!product) {
+      console.warn('[Sorties] ❌ Aucun match. Cible:', target);
+      return {
+        ok: false,
+        text: `Aucun médicament pour "${scanned}". Ouvrez F12 → Console pour le détail.`,
+      };
+    }
+
+    if (!product.code) {
+      const generated = `MED-${String(product.id || '').substring(0, 6).toUpperCase()}`;
+      try {
+        await db.products.update(product.id, { code: generated });
+        await supabase.from('products').update({ code: generated }).eq('id', product.id);
+        product.code = generated;
+        console.log('[Sorties] Code auto-persisté:', generated);
+      } catch (e) {
+        console.warn('[Sorties] Persistance code non bloquante:', e);
+      }
+    }
+
+    if ((product.current_stock || 0) <= 0) {
+      return { ok: false, text: `"${product.name}" est en rupture de stock` };
     }
 
     addToCart(product);
     setShowScanner(false);
     setMessage({ text: `✅ "${product.name}" ajouté au panier`, type: 'success' });
+    return { ok: true, text: product.name };
   };
 
   const total = cart.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
   const totalItems = cart.reduce((sum, item) => sum + item.quantity, 0);
+  const devise = pharmacy.devise || 'FC';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -165,7 +236,6 @@ const Sorties = () => {
     setMessage({ text: '', type: '' });
 
     try {
-      // 1. Créer la vente
       const saleResponse = await api.post('/sale', {
         client_id: selectedClient || null,
         total_amount: total,
@@ -180,7 +250,6 @@ const Sorties = () => {
 
       const saleId = saleResponse.data.data?.id;
 
-      // 2. Enregistrer les mouvements de stock
       for (const item of cart) {
         await api.post('/movement', {
           product_id: item.product_id,
@@ -192,7 +261,6 @@ const Sorties = () => {
         });
       }
 
-      // 3. NOUVEAU : Créer automatiquement la transaction dans la Caisse
       await api.post('/cash/transaction', {
         type: 'income',
         category: 'Vente médicaments',
@@ -202,7 +270,6 @@ const Sorties = () => {
         transaction_date: new Date().toISOString(),
       });
 
-      // Sauvegarder les détails pour l'impression
       const clientName = clients.find(c => c.id === selectedClient)?.name || 'Client de passage';
       setLastSale({
         id: saleId,
@@ -211,11 +278,11 @@ const Sorties = () => {
         total,
         paymentMethod,
         clientName,
-        note
+        note,
       });
 
       setMessage({
-        text: `✅ Vente enregistrée : ${total.toFixed(0)} FC (${totalItems} article(s))`,
+        text: `✅ Vente enregistrée : ${total.toFixed(0)} ${devise} (${totalItems} article(s))`,
         type: 'success',
       });
       setCart([]);
@@ -270,7 +337,9 @@ const Sorties = () => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <h1 style={{ color: PRIMARY, marginBottom: '0.25rem' }}>💰 Ventes de médicaments</h1>
-            <p style={{ color: '#6b7280' }}>Encaissez une vente par scanner ou par recherche manuelle</p>
+            <p style={{ color: '#6b7280' }}>
+              {pharmacy.name} — Encaissez une vente par scanner ou par recherche manuelle
+            </p>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button
@@ -397,7 +466,7 @@ const Sorties = () => {
                           </div>
                         </div>
                         <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontWeight: 'bold', color: PRIMARY }}>{parseFloat(p.unit_price || 0).toFixed(0)} FC</div>
+                          <div style={{ fontWeight: 'bold', color: PRIMARY }}>{parseFloat(p.unit_price || 0).toFixed(0)} {devise}</div>
                           {rupture ? (
                             <span style={{ fontSize: '0.75rem', color: DANGER }}>Rupture</span>
                           ) : inCart ? (
@@ -450,7 +519,7 @@ const Sorties = () => {
                       <div style={{ flex: 1 }}>
                         <div style={{ fontWeight: 'bold', fontSize: '0.9rem' }}>{item.name}</div>
                         <div style={{ fontSize: '0.8rem', color: '#6b7280' }}>
-                          {item.unit_price.toFixed(0)} FC × {item.quantity}
+                          {item.unit_price.toFixed(0)} {devise} × {item.quantity}
                         </div>
                       </div>
                       <input
@@ -468,7 +537,7 @@ const Sorties = () => {
                         }}
                       />
                       <div style={{ fontWeight: 'bold', color: PRIMARY, minWidth: '80px', textAlign: 'right' }}>
-                        {(item.unit_price * item.quantity).toFixed(0)} FC
+                        {(item.unit_price * item.quantity).toFixed(0)} {devise}
                       </div>
                       <button
                         type="button"
@@ -495,7 +564,7 @@ const Sorties = () => {
               }}>
                 <span style={{ fontSize: '1rem', fontWeight: 'bold' }}>TOTAL</span>
                 <span style={{ fontSize: '1.5rem', fontWeight: 'bold', color: PRIMARY }}>
-                  {total.toFixed(0)} FC
+                  {total.toFixed(0)} {devise}
                 </span>
               </div>
 
@@ -577,7 +646,7 @@ const Sorties = () => {
                   opacity: loading ? 0.7 : 1,
                 }}
               >
-                {loading ? '⏳ Encaissement...' : `✅ Encaisser ${total.toFixed(0)} FC`}
+                {loading ? '⏳ Encaissement...' : `✅ Encaisser ${total.toFixed(0)} ${devise}`}
               </button>
             </form>
           </div>
@@ -607,7 +676,7 @@ const Sorties = () => {
                         <td style={{ padding: '0.5rem' }}>{new Date(s.sale_date).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</td>
                         <td style={{ padding: '0.5rem' }}>{client?.name || '—'}</td>
                         <td style={{ padding: '0.5rem', textAlign: 'right', fontWeight: 'bold', color: PRIMARY }}>
-                          {parseFloat(s.total_amount || 0).toFixed(0)} FC
+                          {parseFloat(s.total_amount || 0).toFixed(0)} {devise}
                         </td>
                         <td style={{ padding: '0.5rem' }}>{paymentLabel(s.payment_method)}</td>
                         <td style={{ padding: '0.5rem', color: '#6b7280' }}>{s.note || '—'}</td>
@@ -626,20 +695,33 @@ const Sorties = () => {
         {lastSale && (
           <div style={{ padding: '10px', fontFamily: 'monospace', color: '#000', maxWidth: '80mm', margin: '0 auto' }}>
             <div style={{ textAlign: 'center', marginBottom: '10px' }}>
-              
-              {/* LOGO DE LA PHARMACIE ICI */}
-              <img 
-                src="/logo.jpeg" 
-                alt="Logo Pharmacie" 
-                style={{ height: '50px', margin: '0 auto 5px', display: 'block', filter: 'grayscale(100%)' }} 
-              />
 
-              <h2 style={{ margin: 0, fontSize: '18px', textTransform: 'uppercase' }}>Pharmacie Le Frasah</h2>
-              <p style={{ margin: '2px 0', fontSize: '12px' }}>Votre santé, notre priorité</p>
-              <p style={{ margin: '2px 0', fontSize: '12px' }}>RDC - Tél: +243 000 000 000</p>
+              {/* ✅ LOGO dynamique (masqué si absent ou erreur de chargement) */}
+              {pharmacy.logo && (
+                <img
+                  src={pharmacy.logo}
+                  alt="Logo Pharmacie"
+                  style={{ height: '50px', margin: '0 auto 5px', display: 'block', filter: 'grayscale(100%)' }}
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                />
+              )}
+
+              {/* ✅ NOM + slogan + adresse + téléphone DYNAMIQUES */}
+              <h2 style={{ margin: 0, fontSize: '18px', textTransform: 'uppercase' }}>
+                {pharmacy.name}
+              </h2>
+              {pharmacy.slogan && (
+                <p style={{ margin: '2px 0', fontSize: '12px' }}>{pharmacy.slogan}</p>
+              )}
+              {pharmacy.address && (
+                <p style={{ margin: '2px 0', fontSize: '12px' }}>{pharmacy.address}</p>
+              )}
+              {pharmacy.phone && (
+                <p style={{ margin: '2px 0', fontSize: '12px' }}>Tél: {pharmacy.phone}</p>
+              )}
               <p style={{ margin: '5px 0', fontSize: '12px', fontWeight: 'bold' }}>TICKET DE CAISSE</p>
             </div>
-            
+
             <div style={{ fontSize: '12px', marginBottom: '10px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>Date:</span>
@@ -679,7 +761,7 @@ const Sorties = () => {
             <div style={{ borderTop: '1px dashed #000', paddingTop: '5px', fontSize: '14px', fontWeight: 'bold' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>TOTAL À PAYER:</span>
-                <span>{lastSale.total.toFixed(0)} FC</span>
+                <span>{lastSale.total.toFixed(0)} {devise}</span>
               </div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 'normal', marginTop: '4px' }}>
                 <span>Mode de paiement:</span>
@@ -688,9 +770,11 @@ const Sorties = () => {
             </div>
 
             <div style={{ textAlign: 'center', marginTop: '15px', fontSize: '11px' }}>
-              <p style={{ margin: '2px 0' }}>Merci de votre confiance !</p>
+              <p style={{ margin: '2px 0' }}>{pharmacy.footer || 'Merci de votre confiance !'}</p>
               <p style={{ margin: '2px 0' }}>Les médicaments ne sont ni repris ni échangés.</p>
-              <p style={{ margin: '2px 0', marginTop: '10px', fontSize: '10px' }}>Généré par Pharmacie Le Frasah</p>
+              <p style={{ margin: '2px 0', marginTop: '10px', fontSize: '10px' }}>
+                Généré par {pharmacy.name}
+              </p>
             </div>
           </div>
         )}

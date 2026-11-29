@@ -1,9 +1,10 @@
-import { useNavigate } from 'react-router-dom';
+// frontend/src/pages/Home.jsx — VERSION COMPLÈTE CORRIGÉE
+import { useNavigate, useParams } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 
 const modules = [
-  { id: 1,  name: 'Tableau de bord',              image: '/Tableau de bord.jpg',              path: '/api/dashboard', permissionKey: 'dashboard', ready: true  },
+  { id: 1,  name: 'Tableau de bord',              image: '/Tableau de bord.jpg',              path: '/dashboard', permissionKey: 'dashboard', ready: true  },
   { id: 2,  name: 'Gestion des stocks',           image: '/Gestion.jpg',                      path: '/stocks',        permissionKey: 'stocks',    ready: true  },
   { id: 3,  name: 'Entrées de médicaments',       image: '/entre.jpg',                        path: '/entrees',       permissionKey: 'entrees',   ready: true  },
   { id: 4,  name: 'Ventes de médicaments',        image: '/Ventes de médicaments.jpg',        path: '/sorties',       permissionKey: 'sorties',   ready: true  },
@@ -13,7 +14,7 @@ const modules = [
   { id: 8,  name: 'Caisse / Journal de caisse',   image: '/caisse.jpg',                       path: '/caisse',        permissionKey: 'caisse',    ready: true  },
   { id: 9,  name: 'Rapports & Statistiques',      image: '/Rapports.jpg',                     path: '/rapports',      permissionKey: 'rapports',  ready: true  },
   { id: 10, name: 'Gestion des utilisateurs',     image: '/gestion utilisateur.jpg',          path: '/utilisateurs',  permissionKey: 'admin',     ready: true  },
-  { id: 11, name: 'Paramètres',                   image: '/parametres.jpg',                   path: '/parametres',    permissionKey: 'parametres',ready: true  },
+  { id: 11, name: 'Paramètres',                   image: '/parametres.jpg',                   path: '/parametres',    ready: true  },
   { id: 12, name: 'Sauvegarde / Export',          image: '/sauvegarde.jpg',                   path: '/sauvegarde',    permissionKey: 'sauvegarde',ready: true  },
   { id: 13, name: 'Administration',               image: '/administration.jpg',               path: '/admin',         permissionKey: 'admin',     ready: true  },
   { id: 22, name: 'Étiquettes / QR Codes',        image: '/Ajustements de stock.jpg',         path: '/etiquettes',    permissionKey: 'etiquettes',ready: true  },
@@ -29,10 +30,15 @@ const modules = [
 
 const Home = () => {
   const navigate = useNavigate();
-  const { hasPermission } = useAuth(); 
+  const { slug } = useParams();
+  const { hasPermission, tenant, tenantSlug, user } = useAuth(); 
   const [loaded, setLoaded] = useState(false);
   const [clickCount, setClickCount] = useState(0);
   const [clickTimer, setClickTimer] = useState(null);
+
+  const currentSlug = slug || tenantSlug || tenant?.slug || user?.tenant?.slug || user?.tenant_slug || '';
+  const base = currentSlug ? `/${currentSlug}` : '';
+  const pharmacyName = tenant?.nom || 'Pharmacie';
 
   useEffect(() => {
     setLoaded(true);
@@ -47,7 +53,7 @@ const Home = () => {
     if (newCount >= 5) {
       clearTimeout(timer);
       setClickCount(0);
-      navigate('/admin');
+      navigate(`${base}/admin`);
     }
   };
 
@@ -62,41 +68,58 @@ const Home = () => {
       return;
     }
 
-    navigate(mod.path);
+    navigate(`${base}${mod.path}`);
   };
 
   return (
-    <div style={{ padding: '1.5rem 1rem', background: 'linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 100%)', minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
+    <div style={{ position: 'relative', padding: '1.5rem 1rem', minHeight: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       
-      {/* ===== CONTENU PRINCIPAL (Enveloppé pour prendre l'espace disponible) ===== */}
-      <div style={{ flex: 1 }}>
+      {/* ===== VIDÉO EN FOND - SANS VOILE ===== */}
+      <video
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="auto"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          zIndex: 0,
+        }}
+      >
+        <source src="/vit.mp4" type="video/mp4" />
+      </video>
+
+      {/* ===== CONTENU AU-DESSUS DE LA VIDÉO ===== */}
+      <div style={{ position: 'relative', zIndex: 2, flex: 1, display: 'flex', flexDirection: 'column', width: '100%' }}>
         
-        {/* En-tête */}
+        {/* En-tête - TOUT EN BLANC */}
         <div style={{ textAlign: 'center', marginBottom: '2.5rem', animation: 'fadeInDown 0.8s ease-out' }}>
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.6rem' }}>
             <img
-              src="/logo.jpeg"
-              alt="Logo Pharmacie Le Frasah"
+              src={tenant?.logo_url || "/logo.jpeg"}
+              alt={`Logo ${pharmacyName}`}
               onClick={handleLogoClick}
-              style={{ height: '70px', width: 'auto', cursor: 'pointer' }}
+              style={{ height: '70px', width: 'auto', cursor: 'pointer', objectFit: 'contain' }}
               onError={(e) => { e.target.src = '/tableau.jpg'; }}
             />
             <h1 style={{
               fontSize: '2rem',
               fontWeight: 'bold',
               margin: 0,
-              background: 'linear-gradient(135deg, #065f46, #10b981)',
-              WebkitBackgroundClip: 'text',
-              backgroundClip: 'text',
-              color: 'transparent',
+              color: '#ffffff',
+              textShadow: '0 2px 12px rgba(0,0,0,0.7), 0 1px 3px rgba(0,0,0,0.8)',
             }}>
-              Pharmacie Le Frasah
+              {pharmacyName}
             </h1>
-            <p style={{ color: '#374151', fontSize: '1.1rem', fontWeight: '500', margin: 0 }}>
+            <p style={{ color: '#ffffff', fontSize: '1.1rem', fontWeight: '600', margin: 0, textShadow: '0 2px 8px rgba(0,0,0,0.7), 0 1px 3px rgba(0,0,0,0.8)' }}>
               Logiciel de gestion de pharmacie
             </p>
             {clickCount > 0 && (
-              <span style={{ fontSize: '0.85rem', color: '#6b7280' }}>
+              <span style={{ fontSize: '0.85rem', color: '#ffffff', textShadow: '0 1px 4px rgba(0,0,0,0.8)' }}>
                 {5 - clickCount} clics restants...
               </span>
             )}
@@ -111,6 +134,7 @@ const Home = () => {
           maxWidth: '1400px',
           margin: '0 auto',
           padding: '0 1rem',
+          width: '100%',
         }}>
           {modules.map((mod, idx) => {
             const hasAccess = mod.permissionKey === 'admin' 
@@ -143,7 +167,6 @@ const Home = () => {
                   e.currentTarget.style.boxShadow = '0 4px 10px rgba(0,0,0,0.06)';
                 }}
               >
-                {/* Badge "Bientôt" */}
                 {!mod.ready && (
                   <div style={{
                     position: 'absolute', top: '0.75rem', right: '0.75rem', background: '#f59e0b', color: 'white',
@@ -153,7 +176,6 @@ const Home = () => {
                   </div>
                 )}
 
-                {/* Badge "Cadenas" si pas d'accès */}
                 {!hasAccess && mod.ready && (
                   <div style={{
                     position: 'absolute', top: '0.75rem', right: '0.75rem', background: '#dc2626', color: 'white',
@@ -193,10 +215,12 @@ const Home = () => {
         </div>
       </div>
 
-      {/* ===== NOUVEAU FOOTER (GLOBALMIND) ===== */}
+      {/* ===== FOOTER ===== */}
       <div style={{
+        position: 'relative',
+        zIndex: 2,
         marginTop: '4rem',
-        background: 'rgba(6, 95, 70, 0.95)', // Vert foncé de la pharmacie
+        background: 'rgba(6, 95, 70, 0.95)',
         borderRadius: '1rem',
         padding: '2rem 1.5rem',
         maxWidth: '1400px',
@@ -209,14 +233,12 @@ const Home = () => {
         boxShadow: '0 10px 25px rgba(0,0,0,0.1)',
       }}>
         
-        {/* Copyright Pharmacie */}
         <div style={{ textAlign: 'center', color: '#d1d5db', fontSize: '0.85rem', fontWeight: '500' }}>
-          © 2026 Pharmacie Le Frasah - Tous droits réservés
+          ©️ 2026 {pharmacyName} - Tous droits réservés
         </div>
 
         <hr style={{ width: '80%', border: 'none', borderTop: '1px solid rgba(255,255,255,0.15)', margin: '0.5rem 0' }} />
 
-        {/* Développeur : GlobalMind InnoTech */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', justifyContent: 'center' }}>
           <div style={{ background: 'white', padding: '6px 12px', borderRadius: '0.5rem', display: 'flex', alignItems: 'center', boxShadow: '0 4px 6px rgba(0,0,0,0.2)' }}>
             <img 
@@ -225,7 +247,7 @@ const Home = () => {
               style={{ height: '30px', objectFit: 'contain' }}
               onError={(e) => { 
                 if (e.target.src.includes('.png')) {
-                  e.target.src = '/globalmindlogo.jpg'; // Fallback si l'image est en .jpg
+                  e.target.src = '/globalmindlogo.jpg';
                 } else {
                   e.target.style.display = 'none';
                 }
@@ -237,13 +259,12 @@ const Home = () => {
           </span>
         </div>
 
-        {/* Contacts */}
         <div style={{ 
           display: 'flex', 
           gap: '1.5rem', 
           flexWrap: 'wrap', 
           justifyContent: 'center',
-          color: '#a7f3d0', // Vert clair pour contraster avec le fond
+          color: '#a7f3d0',
           fontSize: '0.85rem',
           marginTop: '0.5rem',
           fontWeight: '500'
@@ -255,7 +276,6 @@ const Home = () => {
         </div>
       </div>
 
-      {/* ===== STYLES D'ANIMATION ===== */}
       <style>{`
         @keyframes fadeInDown { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }

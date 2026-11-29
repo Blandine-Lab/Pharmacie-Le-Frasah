@@ -3,6 +3,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import db from '../db';
 import { syncAll } from '../services/syncService';
+import { useAuth } from '../context/AuthContext';
 
 const PRIMARY = '#065f46';
 const ACCENT = '#10b981';
@@ -18,6 +19,11 @@ const PDF_ACCENT = [16, 185, 129];
 const PDF_GRAY = [107, 114, 128];
 
 const Sauvegarde = () => {
+  const { tenant } = useAuth();
+  const pharmacyName = tenant?.nom || 'Pharmacie';
+  const pharmacyLogo = tenant?.logo_url || '/logo.jpeg';
+  const pharmacySlug = (tenant?.slug || pharmacyName).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState(null);
   const [exportType, setExportType] = useState('daily');
@@ -26,6 +32,23 @@ const Sauvegarde = () => {
   // Dates personnalisées
   const [customStartDate, setCustomStartDate] = useState(new Date().toISOString().split('T')[0]);
   const [customEndDate, setCustomEndDate] = useState(new Date().toISOString().split('T')[0]);
+
+  // ✅ Convertit le logo (URL) en base64 pour jsPDF, sinon fallback
+  const loadLogo = async () => {
+    try {
+      const res = await fetch(pharmacyLogo);
+      const blob = await res.blob();
+      return await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    } catch (e) {
+      console.warn('Logo non chargé, fallback:', e);
+      return null;
+    }
+  };
 
   // ===== Récupération des données =====
   const fetchLocalData = async () => {
@@ -60,7 +83,6 @@ const Sauvegarde = () => {
       start = new Date(now.getFullYear(), now.getMonth(), 1);
       end = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
     } else {
-      // Personnalisé
       start = new Date(customStartDate);
       end = new Date(customEndDate);
       end.setHours(23, 59, 59, 999);
@@ -172,7 +194,6 @@ const Sauvegarde = () => {
 
       const detailedProducts = computeDetailedProducts(products, stockMovements, sales);
 
-      // KPI globaux
       const ca = periodSales.reduce((sum, s) => sum + (parseFloat(s.total_amount) || 0), 0);
       const nbVentes = periodSales.length;
       const panierMoyen = nbVentes > 0 ? ca / nbVentes : 0;
@@ -202,17 +223,21 @@ const Sauvegarde = () => {
       // ================================================================
       // PAGE 1 : KPI + SYNTHÈSE + LOGO
       // ================================================================
-      // Logo de la pharmacie
-      try {
-        doc.addImage('/logo.jpeg', 'JPEG', 14, 10, 20, 20);
-      } catch(e) { console.warn('Logo non trouvé'); }
+      // ✅ Logo de LA pharmacie connectée
+      const logoData = await loadLogo();
+      if (logoData) {
+        try {
+          const format = logoData.includes('image/png') ? 'PNG' : 'JPEG';
+          doc.addImage(logoData, format, 14, 10, 20, 20);
+        } catch(e) { console.warn('Logo non ajouté:', e); }
+      }
 
       doc.setFillColor(...PDF_HEADER);
-      doc.rect(35, 0, pageW - 35, 18, 'F'); // Bandeau commence après le logo
+      doc.rect(35, 0, pageW - 35, 18, 'F');
       doc.setTextColor(255, 255, 255);
       doc.setFontSize(18);
       doc.setFont('helvetica', 'bold');
-      doc.text('Rapport Pharmacie Le Frasah', 40, 12);
+      doc.text(`Rapport ${pharmacyName}`, 40, 12);
 
       doc.setTextColor(80, 80, 80);
       doc.setFontSize(10);
@@ -306,12 +331,11 @@ const Sauvegarde = () => {
             doc.setTextColor(255, 255, 255);
             doc.setFontSize(8);
             doc.setFont('helvetica', 'bold');
-            doc.text('Détail complet des produits — Pharmacie Le Frasah', 8, 5.5);
+            doc.text(`Détail complet des produits — ${pharmacyName}`, 8, 5.5);
           }
-          // Pied de page GlobalMind
           doc.setFontSize(7);
           doc.setTextColor(150, 150, 150);
-          doc.text(`Pharmacie Le Frasah — Rapport ${periodLabel} — Page ${data.pageNumber}`, 8, pageH - 4);
+          doc.text(`${pharmacyName} — Rapport ${periodLabel} — Page ${data.pageNumber}`, 8, pageH - 4);
           doc.text('Développé par GlobalMind InnoTech', pageW - 8, pageH - 4, { align: 'right' });
         },
       });
@@ -369,7 +393,7 @@ const Sauvegarde = () => {
       }
 
       // ================================================================
-      // PAGE ALERTES (rupture + péremption + stock bas)
+      // PAGE ALERTES
       // ================================================================
       doc.addPage();
 
@@ -450,7 +474,7 @@ const Sauvegarde = () => {
       doc.line(14, sigY + 20, 55, sigY + 20);
 
       const dateFile = new Date().toISOString().split('T')[0];
-      doc.save(`rapport_pharmacie_frasah_${dateFile}.pdf`);
+      doc.save(`rapport_${pharmacySlug}_${dateFile}.pdf`);
       setMessage({ type: 'success', text: '✅ PDF détaillé exporté avec succès !' });
     } catch (error) {
       console.error(error);
@@ -482,7 +506,7 @@ const Sauvegarde = () => {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `produits_detailles_${new Date().toISOString().split('T')[0]}.csv`;
+      a.download = `produits_detailles_${pharmacySlug}_${new Date().toISOString().split('T')[0]}.csv`;
       a.click();
       window.URL.revokeObjectURL(url);
       setMessage({ type: 'success', text: '✅ CSV détaillé exporté !' });
@@ -499,12 +523,12 @@ const Sauvegarde = () => {
     setLoading(true);
     try {
       const data = await fetchLocalData();
-      const exportData = { application: 'Pharmacie Le Frasah', version: '1.0.0', date_export: new Date().toISOString(), tables: data };
+      const exportData = { application: pharmacyName, version: '1.0.0', date_export: new Date().toISOString(), tables: data };
       const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `sauvegarde_pharmacie_frasah_${new Date().toISOString().split('T')[0]}.json`;
+      a.download = `sauvegarde_${pharmacySlug}_${new Date().toISOString().split('T')[0]}.json`;
       a.click();
       window.URL.revokeObjectURL(url);
       setMessage({ type: 'success', text: '✅ Sauvegarde effectuée !' });
@@ -531,7 +555,6 @@ const Sauvegarde = () => {
         </div>
       )}
 
-      {/* Filtres de date */}
       <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 4px 10px rgba(0,0,0,0.05)', marginBottom: '2rem' }}>
         <h3 style={{ margin: '0 0 1rem 0', color: PRIMARY, fontSize: '1.1rem' }}>📅 Période d'analyse</h3>
         <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -556,10 +579,8 @@ const Sauvegarde = () => {
         </div>
       </div>
 
-      {/* Cartes d'export */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.5rem' }}>
         
-        {/* Carte PDF */}
         <div style={{ background: 'white', borderRadius: '1rem', boxShadow: '0 4px 15px rgba(0,0,0,0.05)', overflow: 'hidden', display: 'flex', flexDirection: 'column', borderTop: `5px solid ${DANGER}` }}>
           <div style={{ padding: '1.5rem', flex: 1 }}>
             <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>📄</div>
@@ -575,7 +596,6 @@ const Sauvegarde = () => {
           </div>
         </div>
 
-        {/* Carte CSV */}
         <div style={{ background: 'white', borderRadius: '1rem', boxShadow: '0 4px 15px rgba(0,0,0,0.05)', overflow: 'hidden', display: 'flex', flexDirection: 'column', borderTop: `5px solid ${ACCENT}` }}>
           <div style={{ padding: '1.5rem', flex: 1 }}>
             <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>📊</div>
@@ -591,7 +611,6 @@ const Sauvegarde = () => {
           </div>
         </div>
 
-        {/* Carte JSON */}
         <div style={{ background: 'white', borderRadius: '1rem', boxShadow: '0 4px 15px rgba(0,0,0,0.05)', overflow: 'hidden', display: 'flex', flexDirection: 'column', borderTop: `5px solid ${BLUE}` }}>
           <div style={{ padding: '1.5rem', flex: 1 }}>
             <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>💾</div>
@@ -609,7 +628,6 @@ const Sauvegarde = () => {
 
       </div>
 
-      {/* Info Box */}
       <div style={{ marginTop: '2rem', background: '#f0fdf4', padding: '1.5rem', borderRadius: '1rem', border: `1px solid ${ACCENT}` }}>
         <h4 style={{ margin: '0 0 0.5rem 0', color: PRIMARY, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
           <span>💡</span> Le saviez-vous ?

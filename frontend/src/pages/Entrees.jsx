@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { supabase } from '../utils/supabaseClient';
 import api from '../services/api';
 import db from '../db';
 import { syncAll } from '../services/syncService';
@@ -85,16 +84,16 @@ const Entrees = () => {
       }
 
       // 2. Mettre à jour le produit avec lot et date de péremption
+      //    ✅ FIX : via l'API backend (plus de supabase.from() → plus de RLS error)
       if (lotNumber || datePeremption) {
         const updatePayload = {};
         if (lotNumber) updatePayload.lot = lotNumber;
         if (datePeremption) updatePayload.date_peremption = datePeremption;
 
-        const { error: updateErr } = await supabase
-          .from('products')
-          .update(updatePayload)
-          .eq('id', selectedProduct);
-        if (updateErr) throw updateErr;
+        const updRes = await api.put(`/products/${selectedProduct}`, updatePayload);
+        if (!updRes.data.success) {
+          throw new Error(updRes.data.error || 'Erreur mise à jour lot/péremption');
+        }
       }
 
       setMessage({
@@ -108,7 +107,8 @@ const Entrees = () => {
       await fetchData();
     } catch (error) {
       console.error(error);
-      setMessage({ text: '❌ ' + (error.message || 'Erreur serveur'), type: 'error' });
+      const msg = error.response?.data?.error || error.message || 'Erreur serveur';
+      setMessage({ text: '❌ ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }

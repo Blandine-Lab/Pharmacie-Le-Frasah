@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import db from '../db';
 import { syncAll } from '../services/syncService';
+import { useAuth } from '../context/AuthContext';
 
 const PRIMARY = '#065f46';
 const ACCENT = '#10b981';
@@ -8,6 +9,10 @@ const WARN = '#f59e0b';
 const DANGER = '#dc2626';
 
 const Rapports = () => {
+  const { tenant } = useAuth();
+  const pharmacyName = tenant?.nom || 'Pharmacie';
+  const pharmacyLogo = tenant?.logo_url || '/logo.jpeg';
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [period, setPeriod] = useState('daily');
@@ -15,6 +20,13 @@ const Rapports = () => {
     start: new Date().toISOString().split('T')[0],
     end: new Date().toISOString().split('T')[0],
   });
+
+  // ✅ Titre de l'onglet = nom de LA pharmacie (pour impression / PDF navigateur)
+  useEffect(() => {
+    const oldTitle = document.title;
+    document.title = `${pharmacyName} - Rapports`;
+    return () => { document.title = oldTitle; };
+  }, [pharmacyName]);
 
   // Données agrégées
   const [kpis, setKpis] = useState({
@@ -41,7 +53,6 @@ const Rapports = () => {
       setLoading(true);
       setError(null);
 
-      // Lecture des données locales
       const [products, stockMovements, sales] = await Promise.all([
         db.products.toArray(),
         db.stockMovements.toArray(),
@@ -52,7 +63,6 @@ const Rapports = () => {
       const endDate = new Date(dateRange.end);
       endDate.setHours(23, 59, 59, 999);
 
-      // ===== Filtrer ventes et mouvements sur la période =====
       const periodSales = (sales || []).filter(s => {
         const d = new Date(s.sale_date);
         return d >= startDate && d <= endDate;
@@ -63,12 +73,10 @@ const Rapports = () => {
         return d >= startDate && d <= endDate;
       });
 
-      // ===== KPI 1 : CA et nb ventes =====
       const ca = periodSales.reduce((sum, s) => sum + (parseFloat(s.total_amount) || 0), 0);
       const nbVentes = periodSales.length;
       const panierMoyen = nbVentes > 0 ? ca / nbVentes : 0;
 
-      // ===== KPI 2 : Valeur du stock et marge =====
       const stockValeurAchat = (products || []).reduce(
         (sum, p) => sum + (p.current_stock || 0) * (parseFloat(p.prix_achat) || 0),
         0
@@ -81,7 +89,6 @@ const Rapports = () => {
 
       setKpis({ ca, nbVentes, panierMoyen, margeTotale, stockValeurAchat, stockValeurVente });
 
-      // ===== Répartition par moyen de paiement =====
       const paymentMap = {};
       periodSales.forEach(s => {
         const key = s.payment_method || 'cash';
@@ -92,7 +99,6 @@ const Rapports = () => {
         .sort((a, b) => b.amount - a.amount);
       setSalesByPayment(paymentList);
 
-      // ===== Top médicaments vendus =====
       const productSalesMap = {};
       periodMovements.forEach(m => {
         if (m.movement_type === 'retail_sale') {
@@ -119,7 +125,6 @@ const Rapports = () => {
           .slice(0, 15)
       );
 
-      // ===== Alertes péremption (indépendant de la période) =====
       const now = new Date();
       const expiryList = (products || [])
         .filter(p => p.date_peremption)
@@ -132,13 +137,11 @@ const Rapports = () => {
         .sort((a, b) => a.diffDays - b.diffDays);
       setExpiryAlerts(expiryList);
 
-      // ===== Alertes stock bas =====
       const stockBas = (products || [])
         .filter(p => (p.current_stock || 0) <= (p.reorder_level || 0))
         .sort((a, b) => (a.current_stock || 0) - (b.current_stock || 0));
       setStockAlerts(stockBas);
 
-      // ===== Suivi des stocks par produit (période) =====
       const productStats = {};
       (products || []).forEach(p => {
         productStats[p.id] = {
@@ -176,7 +179,6 @@ const Rapports = () => {
 
       setDailyStock(dailyResult);
 
-      // Synchronisation en arrière-plan
       if (navigator.onLine) {
         try { await syncAll(); } catch (e) { console.warn('Sync:', e); }
       }
@@ -259,12 +261,17 @@ const Rapports = () => {
 
   return (
     <div style={{ padding: '2rem', paddingTop: '90px', maxWidth: '1300px', margin: '0 auto' }}>
-      {/* En-tête */}
-      <div style={{ marginBottom: '1.5rem' }}>
-        <h1 style={{ color: PRIMARY, fontSize: '2rem', marginBottom: '0.5rem' }}>📊 Rapports & Statistiques</h1>
-        <p style={{ color: '#4b5563', fontSize: '1rem', marginTop: 0 }}>
-          Bilans de la pharmacie : CA, ventes, stock, péremptions, alertes
-        </p>
+      {/* ✅ En-tête avec logo + nom de LA pharmacie */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '1.5rem' }}>
+        {pharmacyLogo && (
+          <img src={pharmacyLogo} alt={pharmacyName} style={{ width: '56px', height: '56px', borderRadius: '12px', objectFit: 'cover', border: '1px solid #e5e7eb' }} />
+        )}
+        <div>
+          <h1 style={{ color: PRIMARY, fontSize: '2rem', marginBottom: '0.2rem', marginTop: 0 }}>📊 Rapports & Statistiques</h1>
+          <p style={{ color: '#4b5563', fontSize: '1rem', margin: 0 }}>
+            Bilans de <strong>{pharmacyName}</strong> : CA, ventes, stock, péremptions, alertes
+          </p>
+        </div>
       </div>
 
       {/* Sélecteur période */}

@@ -1,15 +1,15 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '../utils/supabaseClient';
 import api from '../services/api';
 import db from '../db';
 import { syncAll } from '../services/syncService';
+import { useAuth } from '../context/AuthContext';
 
 // Couleurs pharmacie
 const PRIMARY = '#065f46';
 const ACCENT = '#10b981';
 const WARN = '#f59e0b';
-const DANGER = '#dc2626'; // ✅ AJOUT DE LA COULEUR MANQUANTE ICI
+const DANGER = '#dc2626';
 
 // Modules pharmacie (permissions)
 const MODULES = [
@@ -33,16 +33,19 @@ const FORMES = [
 
 const Admin = () => {
   const navigate = useNavigate();
+  const { tenant } = useAuth();
+  const pharmacyName = tenant?.nom || 'Pharmacie';
+
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [password, setPassword] = useState('');
 
-  // Fournisseurs (anciennement coopérants)
+  // Fournisseurs
   const [sellers, setSellers] = useState([]);
   const [newSeller, setNewSeller] = useState({
     name: '', email: '', phone: '', adresse: '', contact_person: ''
   });
 
-  // Médicaments (anciennement produits)
+  // Médicaments
   const [products, setProducts] = useState([]);
   const [newProduct, setNewProduct] = useState({
     name: '', dci: '', dosage: '', forme: 'Comprimé', laboratoire: '',
@@ -55,7 +58,7 @@ const Admin = () => {
   const [editingProduct, setEditingProduct] = useState(null);
   const [editProductForm, setEditProductForm] = useState({});
 
-  // Patients (anciennement clients)
+  // Patients
   const [clients, setClients] = useState([]);
   const [newClient, setNewClient] = useState({
     name: '', phone: '', address: '', credit_balance: '', mutuelle: '', date_naissance: ''
@@ -72,12 +75,8 @@ const Admin = () => {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState({ text: '', type: '' });
 
-  // ⚠️ Mot de passe admin
   const ADMIN_PASSWORD = 'pharmacie2026';
 
-  // =============================================
-  // CONNEXION ADMIN
-  // =============================================
   const handleLogin = (e) => {
     e.preventDefault();
     if (password === ADMIN_PASSWORD) {
@@ -88,9 +87,6 @@ const Admin = () => {
     }
   };
 
-  // =============================================
-  // CHARGEMENT DES DONNÉES
-  // =============================================
   const fetchAllData = async () => {
     await Promise.all([
       fetchSellers(), fetchProducts(), fetchClients(), fetchUsers(),
@@ -133,9 +129,6 @@ const Admin = () => {
     }
   };
 
-  // =============================================
-  // GESTION DES FOURNISSEURS
-  // =============================================
   const addSeller = async (e) => {
     e.preventDefault();
     if (!newSeller.name) {
@@ -144,15 +137,22 @@ const Admin = () => {
     }
     setLoading(true);
     try {
-      const { data, error } = await supabase.from('sellers').insert([newSeller]).select();
-      if (error) throw error;
-      setSellers([...sellers, data[0]]);
+      const response = await api.post('/sellers', {
+        name: newSeller.name,
+        email: newSeller.email || null,
+        phone: newSeller.phone || null,
+        address: newSeller.adresse || null,
+        contact_person: newSeller.contact_person || null,
+      });
+      if (!response.data.success) throw new Error(response.data.error || 'Erreur serveur');
+      setSellers([...sellers, response.data.data]);
       setNewSeller({ name: '', email: '', phone: '', adresse: '', contact_person: '' });
       setMessage({ text: '✅ Fournisseur ajouté', type: 'success' });
       await syncAll();
       await fetchSellers();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -161,20 +161,17 @@ const Admin = () => {
   const deleteSeller = async (id) => {
     if (!confirm('Supprimer ce fournisseur ?')) return;
     try {
-      const { error } = await supabase.from('sellers').delete().eq('id', id);
-      if (error) throw error;
+      await api.delete(`/sellers/${id}`);
       setSellers(sellers.filter(s => s.id !== id));
       setMessage({ text: '✅ Fournisseur supprimé', type: 'success' });
       await syncAll();
       await fetchSellers();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     }
   };
 
-  // =============================================
-  // GESTION DES MÉDICAMENTS
-  // =============================================
   const handleProductChange = (e) => {
     const { name, value } = e.target;
     setNewProduct(prev => ({ ...prev, [name]: value }));
@@ -202,9 +199,9 @@ const Admin = () => {
         lot: newProduct.lot || null,
         description: newProduct.description || null,
       };
-      const { data, error } = await supabase.from('products').insert([productData]).select();
-      if (error) throw error;
-      setProducts([...products, data[0]]);
+      const response = await api.post('/products', productData);
+      if (!response.data.success) throw new Error(response.data.error || 'Erreur serveur');
+      setProducts([...products, response.data.data]);
       setNewProduct({
         name: '', dci: '', dosage: '', forme: 'Comprimé', laboratoire: '',
         prix_achat: '', unit_price: '', current_stock: '',
@@ -214,13 +211,13 @@ const Admin = () => {
       await syncAll();
       await fetchProducts();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }
   };
 
-  // ✅ Ouvrir le modal de modification
   const openEditProductModal = (product) => {
     setEditingProduct(product);
     setEditProductForm({
@@ -250,7 +247,6 @@ const Admin = () => {
     setEditProductForm(prev => ({ ...prev, [name]: value }));
   };
 
-  // ✅ Enregistrer les modifications
   const updateProduct = async (e) => {
     e.preventDefault();
     setLoading(true);
@@ -269,20 +265,15 @@ const Admin = () => {
         lot: editProductForm.lot || null,
         description: editProductForm.description || null,
       };
-      
-      const { error } = await supabase
-        .from('products')
-        .update(productData)
-        .eq('id', editingProduct.id);
-
-      if (error) throw error;
-      
+      const response = await api.put(`/products/${editingProduct.id}`, productData);
+      if (!response.data.success) throw new Error(response.data.error || 'Erreur serveur');
       closeEditProductModal();
       setMessage({ text: '✅ Médicament mis à jour avec succès', type: 'success' });
       await syncAll();
       await fetchProducts();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -291,20 +282,17 @@ const Admin = () => {
   const deleteProduct = async (id) => {
     if (!confirm('Supprimer ce médicament ?')) return;
     try {
-      const { error } = await supabase.from('products').delete().eq('id', id);
-      if (error) throw error;
+      await api.delete(`/products/${id}`);
       setProducts(products.filter(p => p.id !== id));
       setMessage({ text: '✅ Médicament supprimé', type: 'success' });
       await syncAll();
       await fetchProducts();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     }
   };
 
-  // =============================================
-  // GESTION DES PATIENTS
-  // =============================================
   const addClient = async (e) => {
     e.preventDefault();
     if (!newClient.name || !newClient.phone) {
@@ -321,15 +309,16 @@ const Admin = () => {
         mutuelle: newClient.mutuelle || null,
         date_naissance: newClient.date_naissance || null,
       };
-      const { data, error } = await supabase.from('clients').insert([clientData]).select();
-      if (error) throw error;
-      setClients([...clients, data[0]]);
+      const response = await api.post('/clients', clientData);
+      if (!response.data.success) throw new Error(response.data.error || 'Erreur serveur');
+      setClients([...clients, response.data.data]);
       setNewClient({ name: '', phone: '', address: '', credit_balance: '', mutuelle: '', date_naissance: '' });
       setMessage({ text: '✅ Patient ajouté', type: 'success' });
       await syncAll();
       await fetchClients();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -338,20 +327,17 @@ const Admin = () => {
   const deleteClient = async (id) => {
     if (!confirm('Supprimer ce patient ?')) return;
     try {
-      const { error } = await supabase.from('clients').delete().eq('id', id);
-      if (error) throw error;
+      await api.delete(`/clients/${id}`);
       setClients(clients.filter(c => c.id !== id));
       setMessage({ text: '✅ Patient supprimé', type: 'success' });
       await syncAll();
       await fetchClients();
     } catch (error) {
-      setMessage({ text: '❌ Erreur: ' + error.message, type: 'error' });
+      const msg = error.response?.data?.error || error.message;
+      setMessage({ text: '❌ Erreur: ' + msg, type: 'error' });
     }
   };
 
-  // =============================================
-  // GESTION DES UTILISATEURS
-  // =============================================
   const openUserModal = (user = null) => {
     if (user) {
       setEditingUser(user);
@@ -404,7 +390,8 @@ const Admin = () => {
         setMessage({ text: response.data.error || 'Erreur', type: 'error' });
       }
     } catch (error) {
-      setMessage({ text: '❌ Erreur serveur', type: 'error' });
+      const msg = error.response?.data?.error || 'Erreur serveur';
+      setMessage({ text: '❌ ' + msg, type: 'error' });
     } finally {
       setLoading(false);
     }
@@ -421,15 +408,12 @@ const Admin = () => {
     }
   };
 
-  // =============================================
-  // ÉCRAN DE CONNEXION ADMIN
-  // =============================================
   if (!isAuthenticated) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '80vh' }}>
         <form onSubmit={handleLogin} style={{ background: 'white', padding: '2.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.1)', minWidth: '350px' }}>
           <h2 style={{ textAlign: 'center', color: PRIMARY }}>🔐 Accès administrateur</h2>
-          <p style={{ textAlign: 'center', color: '#6b7280', marginBottom: '1.5rem' }}>Pharmacie Le Frasah</p>
+          <p style={{ textAlign: 'center', color: '#6b7280', marginBottom: '1.5rem' }}>{pharmacyName}</p>
           <input
             type="password"
             value={password}
@@ -446,12 +430,9 @@ const Admin = () => {
     );
   }
 
-  // =============================================
-  // PANNEAU D'ADMINISTRATION
-  // =============================================
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '2rem' }}>
-      <h1 style={{ marginBottom: '0.5rem', color: PRIMARY }}>⚙️ Administration — Pharmacie Le Frasah</h1>
+      <h1 style={{ marginBottom: '0.5rem', color: PRIMARY }}>⚙️ Administration — {pharmacyName}</h1>
       <p style={{ color: '#6b7280', marginBottom: '2rem' }}>Gestion des fournisseurs, médicaments, patients et utilisateurs</p>
 
       {message.text && (
@@ -502,7 +483,6 @@ const Admin = () => {
           </div>
         )}
 
-        {/* Modal utilisateur */}
         {showUserModal && (
           <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 2000 }}>
             <div style={{ background: 'white', padding: '2rem', borderRadius: '1rem', maxWidth: '600px', width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
@@ -560,7 +540,6 @@ const Admin = () => {
 
       {/* SECTION : Fournisseurs + Médicaments (2 colonnes) */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '2rem', marginBottom: '2rem' }}>
-        {/* Fournisseur */}
         <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
           <h3 style={{ marginTop: 0 }}>🏭 Ajouter un fournisseur</h3>
           <form onSubmit={addSeller}>
@@ -590,7 +569,6 @@ const Admin = () => {
           </form>
         </div>
 
-        {/* Médicament */}
         <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
           <h3 style={{ marginTop: 0 }}>💊 Ajouter un médicament</h3>
           <form onSubmit={addProduct}>
@@ -657,7 +635,6 @@ const Admin = () => {
         </div>
       </div>
 
-      {/* SECTION : Patient */}
       <div style={{ background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)', marginBottom: '2rem' }}>
         <h3 style={{ marginTop: 0 }}>🧑‍⚕️ Ajouter un patient</h3>
         <form onSubmit={addClient} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
@@ -691,7 +668,6 @@ const Admin = () => {
         </form>
       </div>
 
-      {/* LISTE FOURNISSEURS */}
       <div style={{ marginTop: '2rem', background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
         <h3>🏭 Fournisseurs</h3>
         {sellers.length === 0 ? <p style={{ color: '#6b7280' }}>Aucun fournisseur enregistré.</p> : (
@@ -724,7 +700,6 @@ const Admin = () => {
         )}
       </div>
 
-      {/* LISTE MÉDICAMENTS */}
       <div style={{ marginTop: '2rem', background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
         <h3>💊 Médicaments</h3>
         {products.length === 0 ? <p style={{ color: '#6b7280' }}>Aucun médicament enregistré.</p> : (
@@ -776,7 +751,6 @@ const Admin = () => {
         )}
       </div>
 
-      {/* LISTE PATIENTS */}
       <div style={{ marginTop: '2rem', background: 'white', padding: '1.5rem', borderRadius: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
         <h3>🧑‍⚕️ Patients</h3>
         {clients.length === 0 ? <p style={{ color: '#6b7280' }}>Aucun patient enregistré.</p> : (
@@ -809,7 +783,6 @@ const Admin = () => {
         )}
       </div>
 
-      {/* ===== MODAL DE MODIFICATION D'UN MÉDICAMENT ===== */}
       {showEditProductModal && editingProduct && (
         <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', background: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 2000 }}>
           <div style={{ background: 'white', padding: '2rem', borderRadius: '1rem', maxWidth: '600px', width: '100%', maxHeight: '90vh', overflow: 'auto' }}>
@@ -819,7 +792,6 @@ const Admin = () => {
                 <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Nom commercial *</label>
                 <input type="text" name="name" value={editProductForm.name} onChange={handleEditProductChange} required style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
               </div>
-              
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '0.8rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>DCI</label>
@@ -830,7 +802,6 @@ const Admin = () => {
                   <input type="text" name="dosage" value={editProductForm.dosage} onChange={handleEditProductChange} style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
                 </div>
               </div>
-
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '0.8rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Forme</label>
@@ -843,7 +814,6 @@ const Admin = () => {
                   <input type="text" name="laboratoire" value={editProductForm.laboratoire} onChange={handleEditProductChange} style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
                 </div>
               </div>
-
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '0.8rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Prix d'achat (FC)</label>
@@ -854,7 +824,6 @@ const Admin = () => {
                   <input type="number" name="unit_price" step="0.01" value={editProductForm.unit_price} onChange={handleEditProductChange} required style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '2px solid #f59e0b', fontSize: '1.05rem', fontWeight: 'bold' }} />
                 </div>
               </div>
-
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '0.8rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>Stock actuel</label>
@@ -865,7 +834,6 @@ const Admin = () => {
                   <input type="number" name="reorder_level" value={editProductForm.reorder_level} onChange={handleEditProductChange} min="0" style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
                 </div>
               </div>
-
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', marginBottom: '1.5rem' }}>
                 <div>
                   <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.2rem' }}>N° de lot</label>
@@ -876,7 +844,6 @@ const Admin = () => {
                   <input type="date" name="date_peremption" value={editProductForm.date_peremption} onChange={handleEditProductChange} style={{ width: '100%', padding: '0.5rem', borderRadius: '0.5rem', border: '1px solid #d1d5db' }} />
                 </div>
               </div>
-
               <div style={{ display: 'flex', gap: '1rem', justifyContent: 'flex-end' }}>
                 <button type="button" onClick={closeEditProductModal} style={{ padding: '0.5rem 1.5rem', background: '#9ca3af', color: 'white', border: 'none', borderRadius: '0.5rem', cursor: 'pointer' }}>Annuler</button>
                 <button type="submit" disabled={loading} style={{ padding: '0.5rem 1.5rem', background: PRIMARY, color: 'white', border: 'none', borderRadius: '0.5rem', cursor: 'pointer', fontWeight: 'bold', opacity: loading ? 0.7 : 1 }}>
