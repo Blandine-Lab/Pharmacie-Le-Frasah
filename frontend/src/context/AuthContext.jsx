@@ -1,5 +1,5 @@
-// src/context/AuthContext.jsx — VERSION DOUBLE LOGIN e-PHARMA (CORRIGÉE)
-import { createContext, useContext, useState, useEffect } from 'react';
+// src/context/AuthContext.jsx — VERSION DOUBLE LOGIN e-PHARMA — CORRIGÉ FINAL
+import { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 
@@ -17,44 +17,116 @@ export const AuthProvider = ({ children }) => {
   const isGlobalPath =
     !firstSegment ||
     firstSegment === 'super-admin' ||
-    firstSegment === 'login';
+    firstSegment === 'login' ||
+    firstSegment === 'portal';
   const slug = isGlobalPath ? null : firstSegment;
 
-  const [user, setUser] = useState(null);
-  const [tenant, setTenant] = useState(null);
+  const [user, setUser] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('user') || 'null'); } catch { return null; }
+  });
+  const [tenant, setTenant] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('tenant') || localStorage.getItem('pharmacie') || 'null'); } catch { return null; }
+  });
   const [loading, setLoading] = useState(true);
   const [tenantLoading, setTenantLoading] = useState(false);
   const [token, setToken] = useState(localStorage.getItem('token'));
 
-  // 1) Vérifier le token au démarrage
-  useEffect(() => {
-    if (token) verifyToken();
-    else setLoading(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  const verifyingRef = useRef(false);
+  const hasVerifiedRef = useRef(false);
 
-  const verifyToken = async () => {
+  // ============================================================
+  // LOGOUT — sans boucle
+  // ============================================================
+  const logout = useCallback((redirect = true) => {
+    ['token', 'access_token', 'tenant', 'pharmacie', 'tenant_id', 'tenant_slug', 'pharmacy_slug', 'selected_pharmacy', 'user', 'refreshToken'].forEach(
+      (k) => localStorage.removeItem(k)
+    );
+    sessionStorage.removeItem('epharma_portal_ok');
+    setToken(null);
+    setUser(null);
+    setTenant(null);
+    hasVerifiedRef.current = false;
+    // Retour au Portail (Login 1), pas vers /login
+    // ✅ On ne navigate pas si on est déjà sur / ou /login, sinon boucle
+    if (redirect && window.location.pathname !== '/' && window.location.pathname !== '/login') {
+      navigate('/', { replace: true });
+    }
+  }, [navigate]);
+
+  // ============================================================
+  // 1) Vérifier le token au démarrage — UNE SEULE FOIS
+  // ============================================================
+  const verifyToken = useCallback(async () => {
+    // ✅ Anti-boucle : si déjà en cours ou déjà vérifié, on ne rappelle pas
+    if (verifyingRef.current || hasVerifiedRef.current) return;
+    verifyingRef.current = true;
+
+    const storedToken = localStorage.getItem('token') || localStorage.getItem('access_token');
+    if (!storedToken) {
+      setLoading(false);
+      verifyingRef.current = false;
+      return;
+    }
+
     try {
       const { data } = await api.get('/auth/me');
-      if (data.success) {
-        setUser(data.user);
-        if (data.user?.tenant_id) {
-          localStorage.setItem('tenant_id', data.user.tenant_id);
+      // Le backend peut renvoyer { success, user } ou { user } ou { data }
+      const payload = data?.data || data;
+      const fetchedUser = payload?.user || payload;
+      if (fetchedUser?.id || fetchedUser?.email) {
+        setUser(fetchedUser);
+        localStorage.setItem('user', JSON.stringify(fetchedUser));
+        const t = fetchedUser?.tenant || fetchedUser?.pharmacie || payload?.tenant;
+        if (t) {
+          setTenant(t);
+          localStorage.setItem('tenant', JSON.stringify(t));
+          localStorage.setItem('pharmacie', JSON.stringify(t));
+          if (t.id) localStorage.setItem('tenant_id', t.id);
+          if (t.slug) {
+            localStorage.setItem('tenant_slug', t.slug);
+            localStorage.setItem('pharmacy_slug', t.slug);
+          }
+        } else if (fetchedUser?.tenant_id) {
+          localStorage.setItem('tenant_id', fetchedUser.tenant_id);
         }
+        hasVerifiedRef.current = true;
       } else {
-        logout();
+        // Token invalide mais on ne logout pas en boucle au premier chargement
+        // On nettoie juste en silence
+        localStorage.removeItem('token');
+        setToken(null);
+        setUser(null);
       }
-    } catch {
-      logout();
+    } catch (err) {
+      // ✅ FIX : on ne fait PAS logout() ici, sinon boucle navigate -> verify -> logout
+      // On nettoie juste le token expiré
+      if (err?.response?.status === 401) {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        setToken(null);
+        setUser(null);
+      } else {
+        // Erreur réseau : on garde l'utilisateur en cache, on ne déconnecte pas
+        console.warn('[auth/me] erreur réseau, on garde la session en cache', err?.message);
+      }
     } finally {
       setLoading(false);
+      verifyingRef.current = false;
     }
-  };
+  }, []);
 
-  // 2) Charger le tenant courant depuis le slug de l'URL
   useEffect(() => {
-    if (!slug || !token) {
-      setTenant(null);
+    verifyToken();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // ✅ Une seule fois au démarrage, pas à chaque changement de token
+
+  // ============================================================
+  // 2) Charger le tenant courant depuis le slug de l'URL
+  // ============================================================
+  useEffect(() => {
+    if (!slug) {
+      // Sur Portail / Login, on garde le tenant choisi par logo si il existe
+      // On ne met pas tenant à null pour ne pas casser l'affichage du logo
       return;
     }
     let cancelled = false;
@@ -63,48 +135,53 @@ export const AuthProvider = ({ children }) => {
       .get(`/tenants/by-slug/${slug}`)
       .then(({ data }) => {
         if (cancelled) return;
-        const t = data?.tenant || data;
-        setTenant(t);
-        localStorage.setItem('tenant', JSON.stringify(t));
-        localStorage.setItem('pharmacie', JSON.stringify(t)); // compat HomePharma
-        if (t?.id) localStorage.setItem('tenant_id', t.id);
-        if (t?.slug) localStorage.setItem('tenant_slug', t.slug);
+        const t = data?.tenant || data?.data || data;
+        if (t?.id) {
+          setTenant(t);
+          localStorage.setItem('tenant', JSON.stringify(t));
+          localStorage.setItem('pharmacie', JSON.stringify(t)); // compat HomePharma
+          localStorage.setItem('tenant_id', t.id);
+          localStorage.setItem('tenant_slug', t.slug);
+          localStorage.setItem('pharmacy_slug', t.slug);
+          localStorage.setItem('selected_pharmacy', JSON.stringify(t));
+        }
       })
       .catch((err) => {
         if (cancelled) return;
-        console.error(
-          '[tenant by slug] échec :',
-          err?.response?.status,
-          err?.message
-        );
-        setTenant(null);
+        // Si le tenant n'existe pas, on ne casse pas l'app, on garde celui en cache
+        console.warn('[tenant by slug] échec :', err?.response?.status, err?.message);
       })
       .finally(() => {
         if (!cancelled) setTenantLoading(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [slug, token]);
+    return () => { cancelled = true; };
+  }, [slug]); // ✅ Plus de dépendance à token, sinon ça recharge en boucle après login
 
-  // 3) Rafraîchir le tenant si l'onglet reprend le focus
+  // ============================================================
+  // 3) Rafraîchir le tenant si l'onglet reprend le focus — avec debounce
+  // ============================================================
   useEffect(() => {
     if (!slug || !token) return;
-    const handleFocus = async () => {
-      try {
-        const { data } = await api.get(`/tenants/by-slug/${slug}`);
-        const t = data?.tenant || data;
-        if (t) {
-          setTenant(t);
-          localStorage.setItem('tenant', JSON.stringify(t));
-          localStorage.setItem('pharmacie', JSON.stringify(t));
-        }
-      } catch (e) {
-        /* silencieux */
-      }
+    let timeout;
+    const handleFocus = () => {
+      clearTimeout(timeout);
+      timeout = setTimeout(async () => {
+        try {
+          const { data } = await api.get(`/tenants/by-slug/${slug}`);
+          const t = data?.tenant || data?.data || data;
+          if (t?.id) {
+            setTenant(t);
+            localStorage.setItem('tenant', JSON.stringify(t));
+            localStorage.setItem('pharmacie', JSON.stringify(t));
+          }
+        } catch { /* silencieux */ }
+      }, 1000);
     };
     window.addEventListener('focus', handleFocus);
-    return () => window.removeEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      clearTimeout(timeout);
+    };
   }, [slug, token]);
 
   // ============================================================
@@ -116,7 +193,12 @@ export const AuthProvider = ({ children }) => {
       return { success: false, error: 'Configuration API incorrecte' };
     }
     try {
-      const { data } = await api.post('/auth/login', { email, password });
+      // ✅ On envoie le slug choisi par logo si on est sur le Portail
+      const chosenSlug = localStorage.getItem('pharmacy_slug') || localStorage.getItem('tenant_slug') || slug || null;
+      const payload = { email, password };
+      if (chosenSlug) payload.tenant_slug = chosenSlug;
+
+      const { data } = await api.post('/auth/login', payload);
 
       if (!data?.success || !data?.token) {
         return { success: false, error: data?.error || 'Réponse inattendue' };
@@ -140,19 +222,25 @@ export const AuthProvider = ({ children }) => {
       if (currentPharma) {
         localStorage.setItem('tenant', JSON.stringify(currentPharma));
         localStorage.setItem('pharmacie', JSON.stringify(currentPharma)); // compat HomePharma
+        localStorage.setItem('selected_pharmacy', JSON.stringify(currentPharma));
         if (currentPharma.id) localStorage.setItem('tenant_id', currentPharma.id);
-        if (currentPharma.slug)
+        if (currentPharma.slug) {
           localStorage.setItem('tenant_slug', currentPharma.slug);
+          localStorage.setItem('pharmacy_slug', currentPharma.slug);
+        }
       } else if (newUser?.tenant_id) {
         localStorage.setItem('tenant_id', newUser.tenant_id);
       }
-      if (newUser?.tenant_slug)
+      if (newUser?.tenant_slug) {
         localStorage.setItem('tenant_slug', newUser.tenant_slug);
+        localStorage.setItem('pharmacy_slug', newUser.tenant_slug);
+      }
 
       // --- State React
       setToken(newToken);
       setUser(newUser);
       if (currentPharma) setTenant(currentPharma);
+      hasVerifiedRef.current = true; // ✅ On a déjà vérifié via le login, pas besoin de rappeler /auth/me
 
       // --- Slug déduit (ordre de priorité)
       const userSlug =
@@ -160,6 +248,7 @@ export const AuthProvider = ({ children }) => {
         newUser?.tenant_slug ||
         newUser?.slug ||
         newUser?.tenant?.slug ||
+        chosenSlug ||
         null;
 
       return {
@@ -174,22 +263,6 @@ export const AuthProvider = ({ children }) => {
       console.error('[login] échec :', message, error);
       return { success: false, error: message };
     }
-  };
-
-  // ============================================================
-  // LOGOUT — vide tout, y compris le marqueur du Portail
-  // ============================================================
-  const logout = () => {
-    ['token', 'tenant', 'pharmacie', 'tenant_id', 'tenant_slug', 'user', 'refreshToken'].forEach(
-      (k) => localStorage.removeItem(k)
-    );
-    // Double login : on efface la preuve qu'on a passé le Portail
-    sessionStorage.removeItem('epharma_portal_ok');
-    setToken(null);
-    setUser(null);
-    setTenant(null);
-    // Retour au Portail (Login 1), pas vers /login
-    navigate('/', { replace: true });
   };
 
   const switchTenant = (newTenant) => {
@@ -246,7 +319,7 @@ export const AuthProvider = ({ children }) => {
     login,
     logout,
     hasPermission,
-    isAuthenticated: !!user,
+    isAuthenticated: !!user && !!token,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
